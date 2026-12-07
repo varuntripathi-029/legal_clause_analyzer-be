@@ -9,6 +9,8 @@ import faiss
 from fastembed import TextEmbedding
 from groq import AsyncGroq
 
+from app.citations import CitationGrounder, citation_label
+
 logger = logging.getLogger(__name__)
 
 # --- Configuration Constants ---
@@ -70,6 +72,7 @@ class LegalRAGPipeline:
         logger.info("Embedding model loaded successfully.")
 
         self.kb_documents = []
+        self.grounder = CitationGrounder([])
         self.index = None
 
         logger.info("RAG Pipeline object created. Call await startup() to initialize.")
@@ -88,28 +91,88 @@ class LegalRAGPipeline:
         embeddings = list(self.embedding_model.embed(texts))
         return np.array(embeddings, dtype=np.float32)
 
+    @staticmethod
+    def normalize_kb_document(raw: dict) -> dict | None:
+        """Bring statute and case entries into one shape.
+
+        Every document gets ``text`` (shown to the LLM), ``embed_text`` (indexed),
+        ``title`` (canonical citation label) and ``metadata``. Case entries in
+        cases.json have no ``text`` field, so without this they were silently
+        dropped from the index.
+        """
+        if raw.get("case_name"):
+            key_points = raw.get("key_points") or []
+            topics = raw.get("topics") or []
+            articles = raw.get("articles") or []
+            parts = [
+                f"{raw['case_name']} ({raw.get('year', 'n.d.')}, {raw.get('court', 'Unknown court')}).",
+                raw.get("summary", ""),
+            ]
+            if key_points:
+                parts.append("Key points: " + "; ".join(key_points) + ".")
+            if articles:
+                parts.append("Provisions discussed: " + ", ".join(articles) + ".")
+            text = " ".join(p for p in parts if p).strip()
+            doc = {
+                "id": raw.get("id"),
+                "text": text,
+                "embed_text": " ".join(
+                    [text, " ".join(topics), raw.get("embedding_text") or ""]
+                ).strip(),
+                "metadata": {
+                    "source": raw.get("court", "Unknown court"),
+                    "reference": raw["case_name"],
+                    "type": "judgment",
+                    "year": raw.get("year"),
+                    "citation": raw.get("citation"),
+                    "topics": topics,
+                },
+            }
+        else:
+            text = (raw.get("text") or "").strip()
+            if not text:
+                return None
+            metadata = dict(raw.get("metadata") or {})
+            doc = {
+                "id": raw.get("id"),
+                "text": text,
+                "embed_text": f"{metadata.get('source', '')} {metadata.get('reference', '')}. {text}".strip(),
+                "metadata": metadata,
+            }
+
+        if not doc["text"]:
+            return None
+        doc["title"] = citation_label(doc)
+        return doc
+
     def _load_knowledge_base(self):
         """Loads JSON seed data from the data directory."""
         data_dir = Path("data")
+        raw_docs: list[dict] = []
 
-        try:
-            with open(data_dir / "legal_kb.json", "r", encoding="utf-8") as f:
-                self.kb_documents.extend(json.load(f))
+        for filename in ("legal_kb.json", "cases.json"):
+            try:
+                with open(data_dir / filename, "r", encoding="utf-8") as f:
+                    raw_docs.extend(json.load(f))
+            except FileNotFoundError as e:
+                logger.warning(f"Knowledge base file missing: {e}.")
 
-            with open(data_dir / "cases.json", "r", encoding="utf-8") as f:
-                self.kb_documents.extend(json.load(f))
-
-        except FileNotFoundError as e:
-            logger.warning(f"Knowledge base file missing: {e}. Index will be empty.")
-
-        self.kb_documents = [doc for doc in self.kb_documents if doc.get("text", "").strip()]
+        self.kb_documents = [
+            doc for doc in (self.normalize_kb_document(raw) for raw in raw_docs) if doc
+        ]
+        self.grounder = CitationGrounder(self.kb_documents)
+        logger.info(
+            "Loaded %d KB documents (%d judgments).",
+            len(self.kb_documents),
+            sum(1 for d in self.kb_documents if d["metadata"].get("type") == "judgment"),
+        )
 
     async def _build_faiss_index(self):
         """Embeds the knowledge base and builds the FAISS vector search index."""
         if not self.kb_documents:
             return
 
-        texts = [doc.get("text", "") for doc in self.kb_documents]
+        texts = [doc.get("embed_text") or doc.get("text", "") for doc in self.kb_documents]
 
         logger.info(f"Generating embeddings for {len(texts)} KB documents locally via fastembed...")
         embeddings_np = self._generate_embeddings(texts)
