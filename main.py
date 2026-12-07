@@ -106,7 +106,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         settings.app_name,
         settings.environment,
     )
-    pipeline = LegalRAGPipeline(groq_api_key=settings.groq_api_key)
+    pipeline = LegalRAGPipeline(
+        groq_api_key=settings.groq_api_key,
+        tokens_per_minute=settings.llm_tokens_per_minute,
+        max_retries=settings.llm_max_retries,
+        cache_size=settings.llm_cache_size,
+        concurrency=settings.analysis_concurrency,
+        model_name=settings.llm_model,
+    )
     await pipeline.startup()
     
     # Start Redis connection

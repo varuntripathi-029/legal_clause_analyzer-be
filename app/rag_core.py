@@ -7,9 +7,8 @@ from typing import AsyncGenerator
 import numpy as np
 import faiss
 from fastembed import TextEmbedding
-from groq import AsyncGroq
-
 from app.citations import CitationGrounder, citation_label
+from app.llm_client import RateLimitedLLM
 from app.severity import SEVERITY_RUBRIC, calibrate_clause, summary_counts
 
 logger = logging.getLogger(__name__)
@@ -60,13 +59,27 @@ _NOISE_PATTERNS = [
 
 
 class LegalRAGPipeline:
-    def __init__(self, groq_api_key: str):
+    def __init__(
+        self,
+        groq_api_key: str,
+        tokens_per_minute: int = 8000,
+        max_retries: int = 6,
+        cache_size: int = 256,
+        concurrency: int = 5,
+        model_name: str = "",
+    ):
         """Initializes the RAG Pipeline with fastembed (local CPU) and Groq (LPU)."""
         logger.info("Initializing Legal RAG Pipeline (fastembed + Groq)...")
 
-        # Groq async client for blazing-fast LLM inference
-        self.groq_client = AsyncGroq(api_key=groq_api_key)
-        self.model_name = _GENERATIVE_MODEL_NAME
+        # Groq client wrapped with a token budget, 429-aware retries and a cache.
+        self.llm = RateLimitedLLM(
+            api_key=groq_api_key,
+            tokens_per_minute=tokens_per_minute,
+            max_retries=max_retries,
+            cache_size=cache_size,
+        )
+        self.concurrency = max(1, concurrency)
+        self.model_name = model_name or _GENERATIVE_MODEL_NAME
 
         # Local CPU embedding model — no network calls needed
         logger.info("Loading local embedding model: %s", _EMBEDDING_MODEL_NAME)
@@ -298,8 +311,9 @@ class LegalRAGPipeline:
         so it understands the full contract context.
         """
         try:
-            response = await self.groq_client.chat.completions.create(
-                model=_GENERATIVE_MODEL_NAME,
+            content = await self.llm.complete(
+                completion_estimate=800,
+                model=self.model_name,
                 messages=[
                     {
                         "role": "system",
@@ -315,7 +329,7 @@ class LegalRAGPipeline:
                 temperature=0.1,
                 max_tokens=500,
             )
-            return response.choices[0].message.content.strip()
+            return content.strip()
         except Exception as e:
             logger.error(f"Failed to generate contract summary: {e}")
             return "Unable to generate contract summary."
@@ -432,8 +446,8 @@ class LegalRAGPipeline:
 
         # 7. Call Groq LPU
         try:
-            response = await self.groq_client.chat.completions.create(
-                model=_GENERATIVE_MODEL_NAME,
+            content = await self.llm.complete(
+                model=self.model_name,
                 messages=[
                     {"role": "system", "content": system_instruction},
                     {"role": "user", "content": prompt},
@@ -442,7 +456,7 @@ class LegalRAGPipeline:
                 temperature=0.1,
             )
 
-            result = json.loads(response.choices[0].message.content)
+            result = json.loads(content)
 
             # Override retrieval_confidence with our computed value (Item 2)
             result["retrieval_confidence"] = retrieval_conf
@@ -559,8 +573,9 @@ class LegalRAGPipeline:
         )
 
         try:
-            response = await self.groq_client.chat.completions.create(
-                model=_GENERATIVE_MODEL_NAME,
+            content = await self.llm.complete(
+                completion_estimate=2000,
+                model=self.model_name,
                 messages=[
                     {"role": "system", "content": system_instruction},
                     {"role": "user", "content": prompt},
@@ -569,7 +584,7 @@ class LegalRAGPipeline:
                 temperature=0.2,
             )
 
-            summary = json.loads(response.choices[0].message.content)
+            summary = json.loads(content)
             verified, rejected = self.grounder.ground_list(summary.get("constitutional_issues", []))
             summary["constitutional_issues"] = verified
             summary["unverified_citations"] = rejected
@@ -622,11 +637,10 @@ class LegalRAGPipeline:
 
         messages.append({"role": "user", "content": query})
 
-        stream = await self.groq_client.chat.completions.create(
-            model=_GENERATIVE_MODEL_NAME,
+        stream = await self.llm.stream(
+            model=self.model_name,
             messages=messages,
             temperature=0.3,
-            stream=True,
         )
 
         async for chunk in stream:
