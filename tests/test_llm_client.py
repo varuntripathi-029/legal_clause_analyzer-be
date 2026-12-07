@@ -142,6 +142,35 @@ def test_cache_can_be_bypassed():
     assert completions.calls == 2
 
 
+def test_concurrent_clause_analysis_yields_all_and_contains_failures():
+    from app.rag_core import LegalRAGPipeline
+
+    pipe = LegalRAGPipeline.__new__(LegalRAGPipeline)
+    pipe.concurrency = 3
+    running = {"now": 0, "max": 0}
+
+    async def fake_analyze(clause_text, clause_index, **kwargs):
+        running["now"] += 1
+        running["max"] = max(running["max"], running["now"])
+        await asyncio.sleep(0.01 * (5 - clause_index))
+        running["now"] -= 1
+        if clause_index == 2:
+            raise ValueError("boom")
+        return {"clause_summary": clause_text}
+
+    pipe.analyze_clause = fake_analyze
+
+    async def collect():
+        return [item async for item in pipe.analyze_clauses_concurrently(["a", "b", "c", "d", "e"], "summary")]
+
+    results = asyncio.run(collect())
+    assert sorted(i for i, _ in results) == [0, 1, 2, 3, 4]
+    by_index = dict(results)
+    assert by_index[2]["analysis_failed"] is True
+    assert by_index[4] == {"clause_summary": "e"}
+    assert running["max"] <= 3
+
+
 def test_rejected_request_is_refunded_from_budget():
     clock = FakeClock()
     llm, _ = _llm([_rate_limit("tokens per minute. Please try again in 1s."), _response("ok")], clock)
