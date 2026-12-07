@@ -42,6 +42,10 @@ class Settings(BaseSettings):
     allow_credentials: bool = True
     gzip_minimum_size: int = 1000
     analysis_concurrency: int = 5
+    llm_model: str = "openai/gpt-oss-120b"
+    llm_tokens_per_minute: int = 8000  # Groq free tier for gpt-oss-120b; 0 disables the budget
+    llm_max_retries: int = 6
+    llm_cache_size: int = 256  # cached completions; 0 disables the cache
     max_pdf_size_bytes: int = 10 * 1024 * 1024
     max_clauses_per_document: int = 100
     max_image_size_bytes: int = 10 * 1024 * 1024  # 10 MB
