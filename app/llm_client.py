@@ -112,3 +112,102 @@ class TokenBudget:
     def penalize(self, seconds: float) -> None:
         """After a 429, hold back every request for ``seconds``."""
         self._blocked_until = max(self._blocked_until, self._clock() + seconds)
+
+
+class RateLimitedLLM:
+    def __init__(
+        self,
+        api_key: str,
+        tokens_per_minute: int = 8000,
+        max_retries: int = 6,
+        cache_size: int = 256,
+        client: AsyncGroq | None = None,
+        sleep=asyncio.sleep,
+    ):
+        self.client = client or AsyncGroq(api_key=api_key, max_retries=0)
+        self.budget = TokenBudget(tokens_per_minute, sleep=sleep)
+        self.max_retries = max_retries
+        self.cache_size = cache_size
+        self._cache: OrderedDict[str, str] = OrderedDict()
+        self._daily_exhausted_until = 0.0
+        self._clock = time.monotonic
+        self._sleep = sleep
+        self.stats = {"calls": 0, "cache_hits": 0, "rate_limited": 0, "prompt_tokens": 0, "completion_tokens": 0}
+
+    @staticmethod
+    def _cache_key(kwargs: dict) -> str:
+        return hashlib.sha256(json.dumps(kwargs, sort_keys=True, default=str).encode()).hexdigest()
+
+    async def complete(self, *, use_cache: bool = True, completion_estimate: int = _DEFAULT_COMPLETION_ESTIMATE, **kwargs) -> str:
+        """Run a non-streaming chat completion and return the message content."""
+        key = self._cache_key(kwargs) if use_cache and self.cache_size > 0 else None
+        if key and key in self._cache:
+            self._cache.move_to_end(key)
+            self.stats["cache_hits"] += 1
+            return self._cache[key]
+
+        response = await self._with_retries(kwargs, completion_estimate)
+        content = response.choices[0].message.content or ""
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            self.stats["prompt_tokens"] += getattr(usage, "prompt_tokens", 0) or 0
+            self.stats["completion_tokens"] += getattr(usage, "completion_tokens", 0) or 0
+            logger.info(
+                "LLM call: prompt=%s completion=%s tokens",
+                getattr(usage, "prompt_tokens", "?"),
+                getattr(usage, "completion_tokens", "?"),
+            )
+
+        if key:
+            self._cache[key] = content
+            if len(self._cache) > self.cache_size:
+                self._cache.popitem(last=False)
+        return content
+
+    async def stream(self, **kwargs):
+        """Start a streaming chat completion (budgeted and retried, never cached)."""
+        return await self._with_retries({**kwargs, "stream": True}, _DEFAULT_COMPLETION_ESTIMATE)
+
+    async def _with_retries(self, kwargs: dict, completion_estimate: int):
+        estimate = estimate_tokens(kwargs.get("messages", []), completion_estimate)
+        for attempt in range(self.max_retries + 1):
+            if self._clock() < self._daily_exhausted_until:
+                raise DailyLimitExceeded(
+                    "The language model's daily token quota is exhausted. Try again later."
+                )
+            entry = await self.budget.acquire(estimate)
+            if self._clock() < self._daily_exhausted_until:
+                self.budget.refund(entry)
+                raise DailyLimitExceeded(
+                    "The language model's daily token quota is exhausted. Try again later."
+                )
+            self.stats["calls"] += 1
+            try:
+                response = await self.client.chat.completions.create(**kwargs)
+            except RateLimitError as exc:
+                self.budget.refund(entry)
+                self.stats["rate_limited"] += 1
+                message = str(exc)
+                if "per day" in message.lower() or "(tpd)" in message.lower():
+                    retry = parse_retry_after(message) or 600.0
+                    self._daily_exhausted_until = self._clock() + retry
+                    logger.error("Daily token quota exhausted; failing LLM calls for %.0fs", retry)
+                    raise DailyLimitExceeded(
+                        "The language model's daily token quota is exhausted. Try again later."
+                    ) from exc
+                if attempt == self.max_retries:
+                    raise
+                headers = dict(getattr(getattr(exc, "response", None), "headers", {}) or {})
+                wait = parse_retry_after(message, headers) or min(2 ** attempt, 30)
+                wait = min(wait, 120) + 0.25
+                logger.warning("Rate limited (attempt %d/%d); waiting %.1fs", attempt + 1, self.max_retries, wait)
+                self.budget.penalize(wait)
+                continue
+            except Exception:
+                self.budget.refund(entry)
+                raise
+            usage = getattr(response, "usage", None)
+            if usage is not None:
+                self.budget.settle(entry, getattr(usage, "total_tokens", 0) or 0)
+            return response
+        raise RuntimeError("unreachable")
