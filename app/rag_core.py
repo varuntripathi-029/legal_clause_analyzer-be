@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import re
@@ -486,27 +487,70 @@ class LegalRAGPipeline:
 
         except Exception as e:
             logger.error(f"Error during Groq analysis: {e}")
-            return {
-                "analysis_failed": True,
-                "clause_summary": "Error analyzing clause.",
-                "potential_violation": {"is_violation": False, "articles": []},
-                "applicable_laws": {
-                    "constitutional_articles": [],
-                    "statutory_provisions": [],
-                    "labour_laws": [],
-                    "judicial_precedents": [],
-                },
-                "legal_reasoning": "This clause could not be analysed because the language model was unavailable. Please retry.",
-                "risk_level": "None",
-                "llm_certainty": 0,
-                "confidence_score": 0,
-                "retrieval_confidence": {"level": "Low", "reason": "Analysis failed."},
-                "retrieval_reasoning": [],
-                "cross_clause_notes": [],
-                "unverified_citations": [],
-                "severity_basis": "unfair_or_negotiable",
-                "calibration_notes": [],
-            }
+            return self._failed_clause_analysis()
+
+    @staticmethod
+    def _failed_clause_analysis() -> dict:
+        """Placeholder result for a clause that could not be analysed."""
+        return {
+            "analysis_failed": True,
+            "clause_summary": "Error analyzing clause.",
+            "potential_violation": {"is_violation": False, "articles": []},
+            "applicable_laws": {
+                "constitutional_articles": [],
+                "statutory_provisions": [],
+                "labour_laws": [],
+                "judicial_precedents": [],
+            },
+            "legal_reasoning": "This clause could not be analysed because the language model was unavailable. Please retry.",
+            "risk_level": "None",
+            "llm_certainty": 0,
+            "confidence_score": 0,
+            "retrieval_confidence": {"level": "Low", "reason": "Analysis failed."},
+            "retrieval_reasoning": [],
+            "cross_clause_notes": [],
+            "unverified_citations": [],
+            "severity_basis": "unfair_or_negotiable",
+            "calibration_notes": [],
+        }
+
+    async def analyze_clauses_concurrently(
+        self,
+        clauses: list[str],
+        contract_summary: str,
+    ) -> AsyncGenerator[tuple[int, dict], None]:
+        """Analyse clauses in parallel and yield (index, analysis) as each finishes.
+
+        Concurrency is capped by ``self.concurrency``; the shared token budget in
+        ``self.llm`` paces requests to the provider's per-minute limit, so on a
+        small quota clauses queue rather than fail. Cross-clause context comes
+        from the full clause list in every prompt and from the executive summary.
+        """
+        semaphore = asyncio.Semaphore(self.concurrency)
+
+        async def run(i: int, clause: str) -> tuple[int, dict]:
+            async with semaphore:
+                try:
+                    analysis = await self.analyze_clause(
+                        clause_text=clause,
+                        clause_index=i,
+                        total_clauses=len(clauses),
+                        contract_summary=contract_summary,
+                        previous_analyses=[],
+                        all_clauses=clauses,
+                    )
+                except Exception:
+                    logger.exception("Failed to analyse clause %d", i)
+                    analysis = self._failed_clause_analysis()
+                return i, analysis
+
+        tasks = [asyncio.create_task(run(i, c)) for i, c in enumerate(clauses)]
+        try:
+            for finished in asyncio.as_completed(tasks):
+                yield await finished
+        finally:
+            for task in tasks:
+                task.cancel()
 
     # ------------------------------------------------------------------
     # Executive Summary (Items 7 & 8)
