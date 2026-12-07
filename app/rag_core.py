@@ -279,8 +279,11 @@ class LegalRAGPipeline:
     @staticmethod
     def format_sources(docs: list[dict]) -> str:
         """Render retrieved documents as numbered, labelled sources for the prompt."""
+        def clip(text: str) -> str:
+            return text if len(text) <= _SOURCE_CHAR_LIMIT else text[:_SOURCE_CHAR_LIMIT].rsplit(" ", 1)[0] + " [...]"
+
         return "\n\n".join(
-            f"[S{i}] {doc.get('title', 'Unknown source')}\n{doc.get('text', '')}"
+            f"[S{i}] {doc.get('title', 'Unknown source')}\n{clip(doc.get('text', ''))}"
             for i, doc in enumerate(docs, start=1)
         )
 
@@ -384,7 +387,7 @@ class LegalRAGPipeline:
 
         # 4. Build all-clauses reference list
         clauses_list = "\n".join(
-            f"Clause {i + 1}: {c[:120]}{'...' if len(c) > 120 else ''}"
+            f"Clause {i + 1}: {c[:_CLAUSE_PREVIEW_CHARS]}{'...' if len(c) > _CLAUSE_PREVIEW_CHARS else ''}"
             for i, c in enumerate(all_clauses)
         )
 
@@ -409,13 +412,10 @@ class LegalRAGPipeline:
             "- Categorize each cited authority into: constitutional_articles, statutory_provisions, "
             "labour_laws, or judicial_precedents.\n\n"
             + SEVERITY_RUBRIC +
-            "CONFIDENCE SCORE (Item 6):\n"
-            "- The confidence_score should reflect: retrieval quality, legal clarity, "
-            "certainty of the cited legal authority, and ambiguity of the contractual language.\n"
-            "- If legal interpretation depends on judicial discretion, lower the confidence.\n"
-            "- Do NOT assign confidence scores arbitrarily or cluster them around 70-80.\n"
-            "- llm_certainty should be your honest assessment of how certain you are about "
-            "the legal principles applied.\n\n"
+            "CERTAINTY:\n"
+            "- llm_certainty is your honest certainty (0-100) about the legal principles applied, reflecting "
+            "legal clarity, how directly the retrieved authority applies, and ambiguity of the wording. "
+            "Lower it when the outcome depends on judicial discretion; do not default to 70-80.\n\n"
             "CITATION RULES (CRITICAL):\n"
             "- In applicable_laws and potential_violation.articles, cite ONLY authorities that appear "
             "in RETRIEVED LEGAL CONTEXT, copying the label exactly as written after [S#] "
