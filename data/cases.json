@@ -247,7 +247,8 @@
             "Reasonable restrictions allowed",
             "Applies during employment"
         ],
-        "embedding_text": "employment contract non compete clause reasonable restriction validity"
+        "embedding_text": "employment contract non compete clause reasonable restriction validity",
+        "citation": "AIR 1967 SC 1098"
     },
     {
         "id": "case_014",
@@ -263,7 +264,8 @@
             "Protects employee freedom",
             "Invalidates broad non-compete clauses"
         ],
-        "embedding_text": "section 27 restraint trade post employment non compete void employee freedom"
+        "embedding_text": "section 27 restraint trade post employment non compete void employee freedom",
+        "citation": "(1981) 2 SCC 246"
     },
     {
         "id": "case_015",
@@ -368,5 +370,131 @@
             "Equality under Article 14"
         ],
         "embedding_text": "equality dignity privacy article 14 15 19 21 autonomy discrimination fundamental rights"
+    },
+    {
+        "id": "case_020",
+        "case_name": "Gujarat Bottling Co. Ltd. v. Coca Cola Co.",
+        "citation": "(1995) 5 SCC 545",
+        "year": 1995,
+        "court": "Supreme Court of India",
+        "articles": [
+            "Section 27, Indian Contract Act, 1872"
+        ],
+        "topics": [
+            "restraint of trade",
+            "negative covenant",
+            "during contract term"
+        ],
+        "summary": "A negative covenant that operates only during the subsistence of the contract is not a restraint of trade under Section 27 unless it is unconscionable, excessively harsh or one-sided.",
+        "key_points": [
+            "Restrictions operating during the term are generally valid",
+            "Section 27 is aimed at restraints after the contract ends",
+            "Courts can refuse enforcement of unconscionable covenants"
+        ],
+        "embedding_text": "negative covenant during employment term exclusivity not restraint of trade section 27 unconscionable"
+    },
+    {
+        "id": "case_021",
+        "case_name": "Percept D'Mark (India) Pvt. Ltd. v. Zaheer Khan",
+        "citation": "(2006) 4 SCC 227",
+        "year": 2006,
+        "court": "Supreme Court of India",
+        "articles": [
+            "Section 27, Indian Contract Act, 1872"
+        ],
+        "topics": [
+            "restraint of trade",
+            "post-contract restriction"
+        ],
+        "summary": "A restrictive covenant extending beyond the term of the contract (here a right of first refusal after expiry) is void under Section 27; Indian law does not apply a reasonableness test to post-term restraints.",
+        "key_points": [
+            "Post-term restraints are void under Section 27",
+            "No 'reasonable restraint' exception outside the statutory exception for sale of goodwill"
+        ],
+        "embedding_text": "post termination restraint non compete after contract ends void section 27 right of first refusal"
+    },
+    {
+        "id": "case_022",
+        "case_name": "Swastik Gases Pvt. Ltd. v. Indian Oil Corporation Ltd.",
+        "citation": "(2013) 9 SCC 32",
+        "year": 2013,
+        "court": "Supreme Court of India",
+        "articles": [
+            "Section 23, Indian Contract Act, 1872",
+            "Section 28, Indian Contract Act, 1872"
+        ],
+        "topics": [
+            "jurisdiction clause",
+            "exclusive jurisdiction"
+        ],
+        "summary": "Where two or more courts have jurisdiction, parties may agree to confer exclusive jurisdiction on one of them; such a clause does not offend Sections 23 or 28 of the Contract Act, and exclusivity can be inferred even without words like 'only' or 'exclusive'.",
+        "key_points": [
+            "Exclusive jurisdiction clauses are valid among competent courts",
+            "Not contrary to public policy or Section 28"
+        ],
+        "embedding_text": "exclusive jurisdiction clause courts at city validity section 28 forum selection"
+    },
+    {
+        "id": "case_023",
+        "case_name": "A.B.C. Laminart Pvt. Ltd. v. A.P. Agencies",
+        "citation": "(1989) 2 SCC 163",
+        "year": 1989,
+        "court": "Supreme Court of India",
+        "articles": [
+            "Section 28, Indian Contract Act, 1872"
+        ],
+        "topics": [
+            "jurisdiction clause",
+            "cause of action"
+        ],
+        "summary": "Parties cannot confer jurisdiction on a court that has none, but where several courts have jurisdiction an agreement to submit to one of them is valid and not hit by Section 28.",
+        "key_points": [
+            "Chosen court must otherwise have jurisdiction",
+            "Ouster of other competent courts by agreement is permissible"
+        ],
+        "embedding_text": "jurisdiction clause cause of action chosen court must have jurisdiction section 28"
+    },
+    {
+        "id": "case_024",
+        "case_name": "Central Inland Water Transport Corporation Ltd. v. Brojo Nath Ganguly",
+        "citation": "(1986) 3 SCC 156",
+        "year": 1986,
+        "court": "Supreme Court of India",
+        "articles": [
+            "Article 14",
+            "Section 23, Indian Contract Act, 1872"
+        ],
+        "topics": [
+            "unconscionable contract",
+            "unequal bargaining power",
+            "termination clause"
+        ],
+        "summary": "A service rule allowing a government company to terminate permanent employees on notice without reason was struck down: courts will not enforce an unfair and unreasonable term in a contract between parties of grossly unequal bargaining power, as it is opposed to public policy under Section 23 and arbitrary under Article 14.",
+        "key_points": [
+            "Unconscionable terms imposed through unequal bargaining power can be void under Section 23",
+            "Article 14 applied because the employer was a State instrumentality",
+            "For private employers the Section 23 public-policy reasoning is persuasive, not binding"
+        ],
+        "embedding_text": "unilateral termination without reason unequal bargaining power unconscionable clause public policy section 23 article 14"
+    },
+    {
+        "id": "case_025",
+        "case_name": "Amar Nath Sehgal v. Union of India",
+        "citation": "2005 (30) PTC 253 (Del)",
+        "year": 2005,
+        "court": "Delhi High Court",
+        "articles": [
+            "Section 57, Copyright Act, 1957"
+        ],
+        "topics": [
+            "moral rights",
+            "author's special rights"
+        ],
+        "summary": "The Delhi High Court enforced an artist's moral rights under Section 57 against the government that owned the physical work, holding that the author's right of integrity survives transfer of the work and of copyright.",
+        "key_points": [
+            "Moral rights survive assignment",
+            "Mutilation prejudicial to the author's reputation is actionable"
+        ],
+        "embedding_text": "moral rights waiver author integrity attribution section 57 copyright assignment"
     }
 ]

@@ -190,5 +190,50 @@
             "reference": "Article 23",
             "type": "fundamental_right"
         }
+    },
+    {
+        "text": "17. First owner of copyright. Subject to the provisions of this Act, the author of a work shall be the first owner of the copyright therein. Proviso (c): in the case of a work made in the course of the author's employment under a contract of service or apprenticeship, the employer shall, in the absence of any agreement to the contrary, be the first owner of the copyright therein. [Summary of proviso (c); provisos (a), (b), (cc), (d), (dd) and (e) omitted.] Note: an intern who is not under a contract of service may remain the first owner of works they author, which is why internship letters rely on an express written assignment.",
+        "metadata": {
+            "source": "Copyright Act, 1957",
+            "reference": "Section 17",
+            "type": "statute",
+            "text_kind": "summary"
+        }
+    },
+    {
+        "text": "18. Assignment of copyright. The owner of the copyright in an existing work or the prospective owner of the copyright in a future work may assign to any person the copyright either wholly or partially and either generally or subject to limitations and either for the whole term of the copyright or any part thereof. In the case of the copyright in any future work, the assignment shall take effect only when the work comes into existence. No such assignment shall be applied to any medium or mode of exploitation of the work which did not exist or was not in commercial use at the time the assignment was made, unless the assignment specifically referred to such medium or mode. [Summary; further provisos omitted.]",
+        "metadata": {
+            "source": "Copyright Act, 1957",
+            "reference": "Section 18",
+            "type": "statute",
+            "text_kind": "summary"
+        }
+    },
+    {
+        "text": "19. Mode of assignment. No assignment of the copyright in any work shall be valid unless it is in writing signed by the assignor or by his duly authorised agent. The assignment shall identify the work, and shall specify the rights assigned and the duration and territorial extent of such assignment. Where the period of assignment is not stated, it shall be deemed to be five years from the date of assignment; where the territorial extent is not specified, it shall be presumed to extend within India. [Summary; further sub-sections omitted.]",
+        "metadata": {
+            "source": "Copyright Act, 1957",
+            "reference": "Section 19",
+            "type": "statute",
+            "text_kind": "summary"
+        }
+    },
+    {
+        "text": "57. Author's special rights. Independently of the author's copyright, and even after the assignment either wholly or partially of the said copyright, the author of a work shall have the right (a) to claim authorship of the work; and (b) to restrain or claim damages in respect of any distortion, mutilation, modification or other act in relation to the said work if such distortion, mutilation, modification or other act would be prejudicial to his honour or reputation. [Summary.] Note: these moral rights survive assignment; whether a contractual waiver of them is enforceable has not been settled by the Supreme Court.",
+        "metadata": {
+            "source": "Copyright Act, 1957",
+            "reference": "Section 57",
+            "type": "statute",
+            "text_kind": "summary"
+        }
+    },
+    {
+        "text": "Labour Codes commencement. With effect from 21 November 2025 the Code on Wages, 2019, the Industrial Relations Code, 2020, the Code on Social Security, 2020 and the Occupational Safety, Health and Working Conditions Code, 2020 came into force, consolidating and replacing 29 central labour laws, including the Industrial Disputes Act, 1947, the Industrial Employment (Standing Orders) Act, 1946, the Minimum Wages Act, 1948 and the Payment of Wages Act, 1936. References to those repealed Acts in analysis of contracts executed after that date should be made to the corresponding Code. Retrenchment protections (notice and compensation, formerly Section 25F of the Industrial Disputes Act) apply to a 'worker' with continuous service of not less than one year; whether an intern or trainee is a 'worker' depends on the facts, and a short fixed-term internship will generally not meet the service threshold.",
+        "metadata": {
+            "source": "Labour Codes, 2019-2020",
+            "reference": "Commencement and repeal of earlier labour laws",
+            "type": "statute_note",
+            "text_kind": "summary"
+        }
     }
 ]
