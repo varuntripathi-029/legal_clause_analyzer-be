@@ -24,6 +24,19 @@ _GENERATIVE_MODEL_NAME = "openai/gpt-oss-120b"
 # 0.30 < L2² ≤ 0.50 → cosine 0.75-0.85 → Medium
 # L2² > 0.50 → cosine < 0.75 → Low
 _CLAUSE_TOP_K = 5
+_SOURCE_CHAR_LIMIT = 1200  # per retrieved source in the prompt
+_CLAUSE_PREVIEW_CHARS = 80  # per clause in the "all clauses" list
+
+# Fields the server fills or overrides; the model is not asked for them.
+_CLAUSE_SERVER_FIELDS = {
+    "unverified_citations", "calibration_notes", "analysis_failed",
+    "retrieval_confidence", "confidence_score",
+}
+_CLAUSE_FIELD_HINTS = {
+    "severity_basis": "illegal_or_void|unfair_or_negotiable|standard",
+    "risk_level": "High|Medium|Low|None",
+    "llm_certainty": "integer 0-100",
+}
 _RETRIEVAL_HIGH_THRESHOLD = 0.30
 _RETRIEVAL_MEDIUM_THRESHOLD = 0.50
 
@@ -349,7 +362,7 @@ class LegalRAGPipeline:
         """Analyze a clause with full contract context, cross-clause awareness,
         categorized law output, calibrated confidence, and retrieval explanations.
         """
-        from app.schemas import ClauseAnalysis
+        from app.schemas import ClauseAnalysis, compact_json_template
 
         # 1. Retrieve specific legal context (local embedding + FAISS, ~15ms)
         context_docs, best_l2_distance = await self.smart_retrieve(clause_text, top_k=_CLAUSE_TOP_K)
@@ -376,12 +389,7 @@ class LegalRAGPipeline:
         )
 
         # 5. Build the comprehensive system prompt
-        schema = ClauseAnalysis.model_json_schema()
-        for server_field in ("unverified_citations", "calibration_notes"):
-            schema.get("properties", {}).pop(server_field, None)
-            if server_field in schema.get("required", []):
-                schema["required"].remove(server_field)
-        json_schema = json.dumps(schema, separators=(",", ":"))
+        json_schema = compact_json_template(ClauseAnalysis, _CLAUSE_SERVER_FIELDS, _CLAUSE_FIELD_HINTS)
 
         system_instruction = (
             "You are an expert Indian Corporate and Constitutional Lawyer.\n\n"
@@ -426,8 +434,7 @@ class LegalRAGPipeline:
             "or forms part of a broader restrictive pattern, note that.\n"
             "- Example: 'This clause alone may appear valid, however when combined with "
             "Clause 3 it effectively restrains employment.'\n\n"
-            f"You MUST return a valid JSON object matching this exact schema:\n{json_schema}\n\n"
-            "Return ONLY the JSON object, no other text."
+            f"Return ONLY a JSON object with exactly these keys and value types:\n{json_schema}"
         )
 
         # 6. Build the user prompt with full context
@@ -515,7 +522,7 @@ class LegalRAGPipeline:
         This identifies cross-clause interactions, systemic risks, and provides
         actionable recommendations.
         """
-        from app.schemas import ExecutiveSummary
+        from app.schemas import ExecutiveSummary, compact_json_template
 
         # Build a compact representation of all clause analyses
         analyses_text = []
@@ -534,10 +541,11 @@ class LegalRAGPipeline:
                 f"  Verified authorities: {self._verified_authorities(analysis)}\n"
             )
 
-        schema = ExecutiveSummary.model_json_schema()
-        for server_field in ("unverified_citations", "failed_clauses"):
-            schema.get("properties", {}).pop(server_field, None)
-        json_schema = json.dumps(schema, separators=(",", ":"))
+        json_schema = compact_json_template(
+            ExecutiveSummary,
+            {"unverified_citations", "failed_clauses"},
+            {"overall_risk_level": "High|Medium|Low|None", "overall_risk_score": "integer 0-100"},
+        )
 
         system_instruction = (
             "You are an expert Indian Corporate and Constitutional Lawyer.\n\n"

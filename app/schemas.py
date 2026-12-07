@@ -339,3 +339,38 @@ class ExecutiveSummary(BaseModel):
         default_factory=list,
         description="Actionable recommendations before signing the contract.",
     )
+
+
+def compact_json_template(model: type[BaseModel], exclude: set[str] = frozenset(), hints: dict[str, str] | None = None) -> str:
+    """A compact JSON template of a model's fields for the LLM prompt.
+
+    The full JSON Schema (with descriptions) was ~4.6k characters per call and
+    repeated what the prompt instructions already say; this keeps only keys and
+    types, plus short hints for fields with a fixed set of values.
+    """
+    import json as _json
+
+    hints = hints or {}
+    schema = model.model_json_schema()
+    defs = schema.get("$defs", {})
+
+    def render(node: dict):
+        if "$ref" in node:
+            return render(defs[node["$ref"].split("/")[-1]])
+        if "allOf" in node:
+            return render(node["allOf"][0])
+        if "anyOf" in node:
+            options = [o for o in node["anyOf"] if o.get("type") != "null"]
+            return render(options[0]) if options else None
+        if node.get("type") == "object" and "properties" in node:
+            return {k: render(v) for k, v in node["properties"].items()}
+        if node.get("type") == "array":
+            return [render(node.get("items", {}))]
+        return node.get("type", "string")
+
+    template = {
+        name: hints.get(name, render(prop))
+        for name, prop in schema.get("properties", {}).items()
+        if name not in exclude
+    }
+    return _json.dumps(template, separators=(",", ":"))
