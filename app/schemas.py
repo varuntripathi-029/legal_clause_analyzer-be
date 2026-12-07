@@ -84,9 +84,16 @@ class ClauseAnalysis(BaseModel):
         ...,
         description="Step-by-step legal reasoning explaining the analysis.",
     )
+    severity_basis: str = Field(
+        default="unfair_or_negotiable",
+        description=(
+            "Why the clause matters: 'illegal_or_void' (a cited authority makes it void or unlawful), "
+            "'unfair_or_negotiable' (lawful but one-sided or overly broad), or 'standard' (customary and reasonable)."
+        ),
+    )
     risk_level: str = Field(
         ...,
-        description="Risk classification: High, Medium, Low, or None."
+        description="Risk classification: High, Medium, Low, or None. Must follow the severity rubric."
     )
     confidence_score: int = Field(
         ...,
@@ -115,6 +122,14 @@ class ClauseAnalysis(BaseModel):
     unverified_citations: list[str] = Field(
         default_factory=list,
         description="Citations produced by the model that could not be matched to the knowledge base (filled by the server).",
+    )
+    analysis_failed: bool = Field(
+        default=False,
+        description="True when the clause could not be analysed (e.g. LLM rate limit); its risk fields are placeholders.",
+    )
+    calibration_notes: list[str] = Field(
+        default_factory=list,
+        description="Adjustments the server made to keep severity, violation flag and risk consistent (filled by the server).",
     )
 
 
@@ -307,6 +322,10 @@ class ExecutiveSummary(BaseModel):
     unverified_citations: list[str] = Field(
         default_factory=list,
         description="Constitutional or legal issues cited by the model that could not be matched to the knowledge base (filled by the server).",
+    )
+    failed_clauses: list[str] = Field(
+        default_factory=list,
+        description="Clauses that could not be analysed and are excluded from this summary (filled by the server).",
     )
     most_serious_issue: MostSeriousIssue | None = Field(
         default=None,

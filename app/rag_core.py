@@ -10,6 +10,7 @@ from fastembed import TextEmbedding
 from groq import AsyncGroq
 
 from app.citations import CitationGrounder, citation_label
+from app.severity import SEVERITY_RUBRIC, calibrate_clause, summary_counts
 
 logger = logging.getLogger(__name__)
 
@@ -362,10 +363,11 @@ class LegalRAGPipeline:
 
         # 5. Build the comprehensive system prompt
         schema = ClauseAnalysis.model_json_schema()
-        schema.get("properties", {}).pop("unverified_citations", None)
-        if "unverified_citations" in schema.get("required", []):
-            schema["required"].remove("unverified_citations")
-        json_schema = json.dumps(schema, indent=2)
+        for server_field in ("unverified_citations", "calibration_notes"):
+            schema.get("properties", {}).pop(server_field, None)
+            if server_field in schema.get("required", []):
+                schema["required"].remove(server_field)
+        json_schema = json.dumps(schema, separators=(",", ":"))
 
         system_instruction = (
             "You are an expert Indian Corporate and Constitutional Lawyer.\n\n"
@@ -384,6 +386,7 @@ class LegalRAGPipeline:
             "guessing or selecting loosely related provisions.\n"
             "- Categorize each cited authority into: constitutional_articles, statutory_provisions, "
             "labour_laws, or judicial_precedents.\n\n"
+            + SEVERITY_RUBRIC +
             "CONFIDENCE SCORE (Item 6):\n"
             "- The confidence_score should reflect: retrieval quality, legal clarity, "
             "certainty of the cited legal authority, and ambiguity of the contractual language.\n"
@@ -446,6 +449,8 @@ class LegalRAGPipeline:
 
             # Verify every citation against the knowledge base.
             result = self.grounder.ground_clause_analysis(result)
+            # Keep severity_basis, is_violation and risk_level consistent.
+            result = calibrate_clause(result)
 
             # Hybrid Confidence Formulation (Item 6)
             retrieval_score = max(0.0, min(1.0, 1.0 - (best_l2_distance / 2.0)))
@@ -461,6 +466,7 @@ class LegalRAGPipeline:
         except Exception as e:
             logger.error(f"Error during Groq analysis: {e}")
             return {
+                "analysis_failed": True,
                 "clause_summary": "Error analyzing clause.",
                 "potential_violation": {"is_violation": False, "articles": []},
                 "applicable_laws": {
@@ -469,7 +475,7 @@ class LegalRAGPipeline:
                     "labour_laws": [],
                     "judicial_precedents": [],
                 },
-                "legal_reasoning": f"Analysis failed due to an internal error: {str(e)}",
+                "legal_reasoning": "This clause could not be analysed because the language model was unavailable. Please retry.",
                 "risk_level": "None",
                 "llm_certainty": 0,
                 "confidence_score": 0,
@@ -477,6 +483,8 @@ class LegalRAGPipeline:
                 "retrieval_reasoning": [],
                 "cross_clause_notes": [],
                 "unverified_citations": [],
+                "severity_basis": "unfair_or_negotiable",
+                "calibration_notes": [],
             }
 
     # ------------------------------------------------------------------
@@ -499,18 +507,23 @@ class LegalRAGPipeline:
         analyses_text = []
         for i, analysis in enumerate(clause_analyses):
             clause_ref = f"Clause {i + 1}"
+            if analysis.get("analysis_failed"):
+                analyses_text.append(f"{clause_ref}: ANALYSIS FAILED - not assessed; do not draw conclusions about it.\n")
+                continue
             analyses_text.append(
                 f"{clause_ref}:\n"
                 f"  Summary: {analysis.get('clause_summary', 'N/A')}\n"
                 f"  Risk: {analysis.get('risk_level', 'N/A')}\n"
                 f"  Violation: {analysis.get('potential_violation', {}).get('is_violation', False)}\n"
+                f"  Severity basis: {analysis.get('severity_basis', 'unknown')}\n"
                 f"  Cross-clause notes: {analysis.get('cross_clause_notes', [])}\n"
                 f"  Verified authorities: {self._verified_authorities(analysis)}\n"
             )
 
         schema = ExecutiveSummary.model_json_schema()
-        schema.get("properties", {}).pop("unverified_citations", None)
-        json_schema = json.dumps(schema, indent=2)
+        for server_field in ("unverified_citations", "failed_clauses"):
+            schema.get("properties", {}).pop(server_field, None)
+        json_schema = json.dumps(schema, separators=(",", ":"))
 
         system_instruction = (
             "You are an expert Indian Corporate and Constitutional Lawyer.\n\n"
@@ -524,6 +537,10 @@ class LegalRAGPipeline:
             "  • Dispute waiver + unilateral CEO decision together substantially reduce access to legal remedies.\n"
             "  • Multiple discriminatory provisions may indicate a broader pattern of unfair employment practices.\n"
             "- Reason about combined effects rather than treating each clause independently.\n\n"
+            "SEVERITY: Each clause has a severity basis. Only 'illegal_or_void' clauses are violations or "
+            "unenforceable; 'unfair_or_negotiable' clauses are negotiation points; 'standard' clauses are "
+            "customary. Set overall_risk_level from this mix rather than from the number of clauses, and "
+            "focus recommended_actions on the illegal and unfair clauses.\n\n"
             "CITATIONS: In constitutional_issues, use only authorities listed under 'Verified authorities' "
             "for the clauses, copying their labels exactly. Do not introduce new statutes or cases.\n\n"
             "The report should:\n"
@@ -556,6 +573,8 @@ class LegalRAGPipeline:
             verified, rejected = self.grounder.ground_list(summary.get("constitutional_issues", []))
             summary["constitutional_issues"] = verified
             summary["unverified_citations"] = rejected
+            # Counts come from the calibrated clause results, not the model's own tally.
+            summary.update(summary_counts(clause_analyses))
             return summary
 
         except Exception as e:
@@ -570,7 +589,7 @@ class LegalRAGPipeline:
                 "most_serious_issue": None,
                 "cross_clause_observations": [],
                 "recommended_actions": [
-                    f"Executive summary generation failed: {str(e)}. "
+                    "Executive summary generation failed. "
                     "Please review the individual clause analyses."
                 ],
             }
