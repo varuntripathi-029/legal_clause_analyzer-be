@@ -58,3 +58,57 @@ def parse_retry_after(message: str, headers: dict | None = None) -> float | None
         amount = float(amount)
         total += {"ms": amount / 1000, "s": amount, "m": amount * 60, "h": amount * 3600}[unit]
     return total
+
+
+class TokenBudget:
+    """Sliding-window token budget shared by all requests in this process."""
+
+    def __init__(self, tokens_per_minute: int, clock=time.monotonic, sleep=asyncio.sleep):
+        self.limit = tokens_per_minute
+        self._events: deque[list] = deque()  # [timestamp, tokens]
+        self._blocked_until = 0.0
+        self._lock = asyncio.Lock()
+        self._clock = clock
+        self._sleep = sleep
+
+    def _used(self, now: float) -> int:
+        while self._events and now - self._events[0][0] >= _WINDOW_SECONDS:
+            self._events.popleft()
+        return sum(tokens for _, tokens in self._events)
+
+    def settle(self, entry: list | None, actual_tokens: int) -> None:
+        """Replace a reservation's estimate with the tokens the call actually used."""
+        if entry is not None and actual_tokens > 0:
+            entry[1] = actual_tokens
+
+    def refund(self, entry: list | None) -> None:
+        """Drop a reservation for a request the provider rejected (it used no tokens)."""
+        if entry is not None:
+            try:
+                self._events.remove(entry)
+            except ValueError:
+                pass
+
+    async def acquire(self, tokens: int) -> list | None:
+        """Reserve ``tokens``; returns a handle for :meth:`settle` / :meth:`refund`."""
+        if self.limit <= 0 and self._clock() >= self._blocked_until:
+            return None
+        async with self._lock:
+            while True:
+                now = self._clock()
+                if now < self._blocked_until:
+                    await self._sleep(self._blocked_until - now)
+                    continue
+                used = self._used(now)
+                # A request larger than the whole budget may go when the window is empty.
+                if self.limit <= 0 or used + tokens <= self.limit or not self._events:
+                    entry = [now, tokens]
+                    self._events.append(entry)
+                    return entry
+                wait = _WINDOW_SECONDS - (now - self._events[0][0]) + 0.05
+                # Short steps so refunds and settled (smaller) reservations are noticed quickly.
+                await self._sleep(min(max(wait, 0.05), 1.0))
+
+    def penalize(self, seconds: float) -> None:
+        """After a 429, hold back every request for ``seconds``."""
+        self._blocked_until = max(self._blocked_until, self._clock() + seconds)
