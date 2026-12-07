@@ -112,6 +112,10 @@ class ClauseAnalysis(BaseModel):
         default_factory=list,
         description="How this clause interacts with, reinforces, or conflicts with other clauses.",
     )
+    unverified_citations: list[str] = Field(
+        default_factory=list,
+        description="Citations produced by the model that could not be matched to the knowledge base (filled by the server).",
+    )
 
 
 class ClauseResponse(BaseModel):
@@ -299,6 +303,10 @@ class ExecutiveSummary(BaseModel):
     constitutional_issues: list[str] = Field(
         default_factory=list,
         description="Constitutional articles implicated across the contract.",
+    )
+    unverified_citations: list[str] = Field(
+        default_factory=list,
+        description="Constitutional or legal issues cited by the model that could not be matched to the knowledge base (filled by the server).",
     )
     most_serious_issue: MostSeriousIssue | None = Field(
         default=None,

@@ -23,6 +23,7 @@ _GENERATIVE_MODEL_NAME = "openai/gpt-oss-120b"
 # L2² ≤ 0.30 → cosine ≥ 0.85 → High
 # 0.30 < L2² ≤ 0.50 → cosine 0.75-0.85 → Medium
 # L2² > 0.50 → cosine < 0.75 → Low
+_CLAUSE_TOP_K = 5
 _RETRIEVAL_HIGH_THRESHOLD = 0.30
 _RETRIEVAL_MEDIUM_THRESHOLD = 0.50
 
@@ -243,6 +244,20 @@ class LegalRAGPipeline:
         return results, best_l2_distance
 
     @staticmethod
+    def _verified_authorities(analysis: dict) -> str:
+        laws = analysis.get("applicable_laws") or {}
+        labels = [label for key in ("constitutional_articles", "statutory_provisions", "labour_laws", "judicial_precedents") for label in laws.get(key, [])]
+        return "; ".join(labels) if labels else "none"
+
+    @staticmethod
+    def format_sources(docs: list[dict]) -> str:
+        """Render retrieved documents as numbered, labelled sources for the prompt."""
+        return "\n\n".join(
+            f"[S{i}] {doc.get('title', 'Unknown source')}\n{doc.get('text', '')}"
+            for i, doc in enumerate(docs, start=1)
+        )
+
+    @staticmethod
     def _compute_retrieval_confidence(best_l2_distance: float, context_docs: list[dict]) -> dict:
         """Convert raw L2 distance into a qualitative retrieval confidence object.
 
@@ -322,11 +337,8 @@ class LegalRAGPipeline:
         from app.schemas import ClauseAnalysis
 
         # 1. Retrieve specific legal context (local embedding + FAISS, ~15ms)
-        context_docs, best_l2_distance = await self.smart_retrieve(clause_text, top_k=3)
-        context_text = "\n\n".join([
-            f"Source: {doc.get('title', 'Unknown')}\nText: {doc.get('text', '')}"
-            for doc in context_docs
-        ])
+        context_docs, best_l2_distance = await self.smart_retrieve(clause_text, top_k=_CLAUSE_TOP_K)
+        context_text = self.format_sources(context_docs)
 
         # 2. Compute qualitative retrieval confidence (Item 2)
         retrieval_conf = self._compute_retrieval_confidence(best_l2_distance, context_docs)
@@ -349,7 +361,11 @@ class LegalRAGPipeline:
         )
 
         # 5. Build the comprehensive system prompt
-        json_schema = json.dumps(ClauseAnalysis.model_json_schema(), indent=2)
+        schema = ClauseAnalysis.model_json_schema()
+        schema.get("properties", {}).pop("unverified_citations", None)
+        if "unverified_citations" in schema.get("required", []):
+            schema["required"].remove("unverified_citations")
+        json_schema = json.dumps(schema, indent=2)
 
         system_instruction = (
             "You are an expert Indian Corporate and Constitutional Lawyer.\n\n"
@@ -375,6 +391,14 @@ class LegalRAGPipeline:
             "- Do NOT assign confidence scores arbitrarily or cluster them around 70-80.\n"
             "- llm_certainty should be your honest assessment of how certain you are about "
             "the legal principles applied.\n\n"
+            "CITATION RULES (CRITICAL):\n"
+            "- In applicable_laws and potential_violation.articles, cite ONLY authorities that appear "
+            "in RETRIEVED LEGAL CONTEXT, copying the label exactly as written after [S#] "
+            "(you may add a sub-clause, e.g. 'Article 19(1)(g), Constitution of India').\n"
+            "- Never invent case names or reporter citations. If you believe an authority applies but it "
+            "is not in the retrieved context, mention it in legal_reasoning as 'outside the knowledge base' "
+            "and do NOT list it in applicable_laws.\n"
+            "- Every citation is verified after you respond; unverifiable ones are removed.\n\n"
             "RETRIEVAL REASONING (Item 9):\n"
             "- For each retrieved legal source used, provide a concise one-line explanation "
             "of why it was relevant (e.g. \"Matched 'non-compete' with Section 27 (restraint of trade).\").\n"
@@ -420,6 +444,9 @@ class LegalRAGPipeline:
             # Override retrieval_confidence with our computed value (Item 2)
             result["retrieval_confidence"] = retrieval_conf
 
+            # Verify every citation against the knowledge base.
+            result = self.grounder.ground_clause_analysis(result)
+
             # Hybrid Confidence Formulation (Item 6)
             retrieval_score = max(0.0, min(1.0, 1.0 - (best_l2_distance / 2.0)))
             llm_cert_val = result.get("llm_certainty", 50)
@@ -449,6 +476,7 @@ class LegalRAGPipeline:
                 "retrieval_confidence": {"level": "Low", "reason": "Analysis failed."},
                 "retrieval_reasoning": [],
                 "cross_clause_notes": [],
+                "unverified_citations": [],
             }
 
     # ------------------------------------------------------------------
@@ -477,9 +505,12 @@ class LegalRAGPipeline:
                 f"  Risk: {analysis.get('risk_level', 'N/A')}\n"
                 f"  Violation: {analysis.get('potential_violation', {}).get('is_violation', False)}\n"
                 f"  Cross-clause notes: {analysis.get('cross_clause_notes', [])}\n"
+                f"  Verified authorities: {self._verified_authorities(analysis)}\n"
             )
 
-        json_schema = json.dumps(ExecutiveSummary.model_json_schema(), indent=2)
+        schema = ExecutiveSummary.model_json_schema()
+        schema.get("properties", {}).pop("unverified_citations", None)
+        json_schema = json.dumps(schema, indent=2)
 
         system_instruction = (
             "You are an expert Indian Corporate and Constitutional Lawyer.\n\n"
@@ -493,6 +524,8 @@ class LegalRAGPipeline:
             "  • Dispute waiver + unilateral CEO decision together substantially reduce access to legal remedies.\n"
             "  • Multiple discriminatory provisions may indicate a broader pattern of unfair employment practices.\n"
             "- Reason about combined effects rather than treating each clause independently.\n\n"
+            "CITATIONS: In constitutional_issues, use only authorities listed under 'Verified authorities' "
+            "for the clauses, copying their labels exactly. Do not introduce new statutes or cases.\n\n"
             "The report should:\n"
             "- Summarize the contract as a whole.\n"
             "- Identify patterns across multiple clauses.\n"
@@ -519,7 +552,11 @@ class LegalRAGPipeline:
                 temperature=0.2,
             )
 
-            return json.loads(response.choices[0].message.content)
+            summary = json.loads(response.choices[0].message.content)
+            verified, rejected = self.grounder.ground_list(summary.get("constitutional_issues", []))
+            summary["constitutional_issues"] = verified
+            summary["unverified_citations"] = rejected
+            return summary
 
         except Exception as e:
             logger.error(f"Error generating executive summary: {e}")
@@ -549,10 +586,11 @@ class LegalRAGPipeline:
     ) -> AsyncGenerator[str, None]:
         """Stream a chat response via Groq with RAG-augmented context."""
         context_docs, _ = await self.smart_retrieve(query, top_k=3)
-        context_text = "\n\n".join([
-            f"Source: {doc.get('title', 'Unknown')}\nText: {doc.get('text', '')}"
-            for doc in context_docs
-        ]) if context_docs else "No specific legal context found for this query."
+        context_text = (
+            self.format_sources(context_docs)
+            if context_docs
+            else "No specific legal context found for this query."
+        )
 
         messages = [
             {"role": "system", "content": system_instruction},
