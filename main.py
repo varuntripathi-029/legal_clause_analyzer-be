@@ -430,30 +430,18 @@ async def analyze_contract(file: UploadFile = File(...)) -> StreamingResponse:
         contract_summary = await pipe.generate_contract_summary(contract_text)
         yield f"data: {json.dumps({'type': 'summary', 'text': contract_summary})}\n\n"
 
-        previous_analyses: list[dict] = []
-
-        # 2. Process clauses sequentially with context
-        for i, clause in enumerate(clauses):
-            try:
-                analysis_dict = await pipe.analyze_clause(
-                    clause_text=clause,
-                    clause_index=i,
-                    total_clauses=len(clauses),
-                    contract_summary=contract_summary,
-                    previous_analyses=previous_analyses,
-                    all_clauses=clauses,
-                )
-                previous_analyses.append(analysis_dict)
-
-                clause_data = {
-                    "type": "clause",
-                    "index": i,
-                    "clause": clause,
-                    "analysis": analysis_dict,
-                }
-                yield f"data: {json.dumps(clause_data)}\n\n"
-            except Exception:
-                logger.exception("Failed to analyse clause %d: %.60s", i, clause)
+        # 2. Analyse clauses concurrently; events arrive in completion order.
+        analyses_by_index: dict[int, dict] = {}
+        async for i, analysis_dict in pipe.analyze_clauses_concurrently(clauses, contract_summary):
+            analyses_by_index[i] = analysis_dict
+            clause_data = {
+                "type": "clause",
+                "index": i,
+                "clause": clauses[i],
+                "analysis": analysis_dict,
+            }
+            yield f"data: {json.dumps(clause_data)}\n\n"
+        previous_analyses = [analyses_by_index[i] for i in sorted(analyses_by_index)]
 
         # 3. Generate executive summary across all analyzed clauses
         try:
@@ -689,29 +677,18 @@ async def analyze_from_text(request: AnalyzeFromTextRequest) -> StreamingRespons
         contract_summary = await pipe.generate_contract_summary(contract_text)
         yield f"data: {json.dumps({'type': 'summary', 'text': contract_summary})}\n\n"
 
-        previous_analyses: list[dict] = []
-
-        for i, clause in enumerate(clauses):
-            try:
-                analysis_dict = await pipe.analyze_clause(
-                    clause_text=clause,
-                    clause_index=i,
-                    total_clauses=len(clauses),
-                    contract_summary=contract_summary,
-                    previous_analyses=previous_analyses,
-                    all_clauses=clauses,
-                )
-                previous_analyses.append(analysis_dict)
-
-                clause_data = {
-                    "type": "clause",
-                    "index": i,
-                    "clause": clause,
-                    "analysis": analysis_dict,
-                }
-                yield f"data: {json.dumps(clause_data)}\n\n"
-            except Exception:
-                logger.exception("Failed to analyse clause %d: %.60s", i, clause)
+        # 2. Analyse clauses concurrently; events arrive in completion order.
+        analyses_by_index: dict[int, dict] = {}
+        async for i, analysis_dict in pipe.analyze_clauses_concurrently(clauses, contract_summary):
+            analyses_by_index[i] = analysis_dict
+            clause_data = {
+                "type": "clause",
+                "index": i,
+                "clause": clauses[i],
+                "analysis": analysis_dict,
+            }
+            yield f"data: {json.dumps(clause_data)}\n\n"
+        previous_analyses = [analyses_by_index[i] for i in sorted(analyses_by_index)]
 
         try:
             exec_summary_dict = await pipe.generate_executive_summary(
