@@ -123,6 +123,10 @@ class ClauseAnalysis(BaseModel):
         default_factory=list,
         description="Citations produced by the model that could not be matched to the knowledge base (filled by the server).",
     )
+    analysis_depth: str = Field(
+        default="full",
+        description="'full' for a complete legal analysis, 'quick_check' for a clause triaged as standard (filled by the server).",
+    )
     analysis_failed: bool = Field(
         default=False,
         description="True when the clause could not be analysed (e.g. LLM rate limit); its risk fields are placeholders.",

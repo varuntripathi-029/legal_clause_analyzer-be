@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     llm_tokens_per_minute: int = 8000  # Groq free tier for gpt-oss-120b; 0 disables the budget
     llm_max_retries: int = 6
     llm_cache_size: int = 256  # cached completions; 0 disables the cache
+    llm_reasoning_effort: str = "low"  # gpt-oss reasoning budget: low, medium, high, or "" for the model default
+    triage_model: str = "openai/gpt-oss-20b"  # small model that labels clauses; "" sends every clause to full review
+    triage_tokens_per_minute: int = 8000
+    analysis_batch_size: int = 4  # clauses per full-review call
     max_pdf_size_bytes: int = 10 * 1024 * 1024
     max_clauses_per_document: int = 100
     max_image_size_bytes: int = 10 * 1024 * 1024  # 10 MB
