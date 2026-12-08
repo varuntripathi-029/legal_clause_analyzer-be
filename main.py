@@ -31,6 +31,7 @@ import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pypdf import PdfReader
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -113,6 +114,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         cache_size=settings.llm_cache_size,
         concurrency=settings.analysis_concurrency,
         model_name=settings.llm_model,
+        reasoning_effort=settings.llm_reasoning_effort,
+        triage_model=settings.triage_model,
+        triage_tokens_per_minute=settings.triage_tokens_per_minute,
+        batch_size=settings.analysis_batch_size,
     )
     await pipeline.startup()
     
@@ -150,6 +155,11 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=settings.gzip_minimum_size)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
 
+# Local test page: upload a document and run the analysis from a browser.
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+if _STATIC_DIR.is_dir():
+    app.mount("/ui", StaticFiles(directory=_STATIC_DIR, html=True), name="ui")
+
 
 @app.middleware("http")
 async def request_context_middleware(request: Request, call_next):
@@ -186,6 +196,53 @@ async def request_context_middleware(request: Request, call_next):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+def build_chat_instruction(
+    clauses: list[str],
+    results: dict[int, dict] | None = None,
+    contract_summary: str = "",
+) -> str:
+    """System prompt for follow-up chat: the numbered clauses and, once available, their analysis."""
+    lines = [
+        "You are an expert Indian legal assistant helping the user understand a contract they uploaded.",
+        "Answer questions about the contract and its clauses. Refer to clauses by number.",
+        "Ground legal statements in the retrieved legal context provided with each question; if an authority "
+        "is not in that context, say it is outside the knowledge base rather than citing it from memory.",
+        "Be clear that this is not legal advice.",
+    ]
+    if contract_summary:
+        lines.append(f"\nCONTRACT SUMMARY:\n{contract_summary}")
+    lines.append("\nCONTRACT CLAUSES:")
+    for i, clause in enumerate(clauses):
+        lines.append(f"Clause {i + 1}: {clause}")
+        analysis = (results or {}).get(i)
+        if analysis and not analysis.get("analysis_failed"):
+            laws = analysis.get("applicable_laws") or {}
+            cited = [c for key in ("constitutional_articles", "statutory_provisions", "labour_laws", "judicial_precedents") for c in laws.get(key, [])]
+            lines.append(
+                f"  -> Analysis: risk {analysis.get('risk_level')}, {analysis.get('severity_basis')}"
+                f"{', violation' if (analysis.get('potential_violation') or {}).get('is_violation') else ''}"
+                f"{' (quick check)' if analysis.get('analysis_depth') == 'quick_check' else ''}. "
+                f"{analysis.get('legal_reasoning', '')}"
+                + (f" Authorities: {'; '.join(cited)}." if cited else "")
+            )
+    return "\n".join(lines)
+
+
+async def _attach_results_to_chat(
+    session_id: str, clauses: list[str], results: dict[int, dict], contract_summary: str
+) -> None:
+    """Store the finished analysis in the chat session so follow-up questions can use it."""
+    try:
+        state = await chat_sessions.get(session_id)
+        if state is None:
+            return
+        state["chat_config"]["system_instruction"] = build_chat_instruction(clauses, results, contract_summary)
+        state["updated_at"] = time.time()
+        await chat_sessions.set(session_id, state)
+    except Exception:
+        logger.exception("Could not attach analysis results to chat session %s", session_id)
+
+
 def _require_pipeline() -> LegalRAGPipeline:
     """Return the pipeline or raise HTTP 503 if not ready."""
     if pipeline is None:
@@ -403,12 +460,7 @@ async def analyze_contract(file: UploadFile = File(...)) -> StreamingResponse:
     # NEW PDF FLOW: Build a fresh session state for Redis first
     # ---------------------------------------------------------
     session_id = str(uuid.uuid4())
-    system_instruction = (
-        "You are an expert Indian legal assistant. The user has uploaded an "
-        "employment contract. Answer any questions about the contract. "
-        "Use the retrieved legal context provided with each question to "
-        "ground your answers in specific laws and provisions."
-    )
+    system_instruction = build_chat_instruction(clauses)
 
     initial_state: ChatSessionState = {
         "model_name": pipe.model_name or _GENERATIVE_MODEL_NAME,
@@ -427,34 +479,21 @@ async def analyze_contract(file: UploadFile = File(...)) -> StreamingResponse:
         yield f"data: {json.dumps(init_data)}\n\n"
 
         # 1. Generate contract summary first
-        contract_summary = await pipe.generate_contract_summary(contract_text)
-        yield f"data: {json.dumps({'type': 'summary', 'text': contract_summary})}\n\n"
-
-        # 2. Analyse clauses concurrently; events arrive in completion order.
-        analyses_by_index: dict[int, dict] = {}
-        async for i, analysis_dict in pipe.analyze_clauses_concurrently(clauses, contract_summary):
-            analyses_by_index[i] = analysis_dict
-            clause_data = {
-                "type": "clause",
-                "index": i,
-                "clause": clauses[i],
-                "analysis": analysis_dict,
-            }
-            yield f"data: {json.dumps(clause_data)}\n\n"
-        previous_analyses = [analyses_by_index[i] for i in sorted(analyses_by_index)]
-
-        # 3. Generate executive summary across all analyzed clauses
+        # Triage + summary, quick-check clauses, batched full reviews, executive summary.
         try:
-            exec_summary_dict = await pipe.generate_executive_summary(
-                contract_summary=contract_summary,
-                clause_analyses=previous_analyses,
-                all_clauses=clauses,
-            )
-            yield f"data: {json.dumps({'type': 'executive_summary', 'summary': exec_summary_dict})}\n\n"
+            results: dict[int, dict] = {}
+            contract_summary = ""
+            async for event in pipe.analyze_contract(clauses, contract_text):
+                if event["type"] == "clause":
+                    results[event["index"]] = event["analysis"]
+                elif event["type"] == "summary":
+                    contract_summary = event["text"]
+                yield f"data: {json.dumps(event)}\n\n"
+            await _attach_results_to_chat(session_id, clauses, results, contract_summary)
         except Exception:
-            logger.exception("Failed to generate executive summary")
+            logger.exception("Contract analysis failed")
+            yield f"data: {json.dumps({'type': 'error', 'text': 'Analysis failed. Please retry.'})}\n\n"
 
-        # Yield completion event
         yield f"data: {json.dumps({'type': 'done'})}\n\n"
 
     return StreamingResponse(sse_generator(), media_type="text/event-stream")
@@ -649,12 +688,7 @@ async def analyze_from_text(request: AnalyzeFromTextRequest) -> StreamingRespons
 
     # Build a chat session for follow-up questions
     session_id = str(uuid.uuid4())
-    system_instruction = (
-        "You are an expert Indian legal assistant. The user has uploaded an "
-        "employment contract. Answer any questions about the contract. "
-        "Use the retrieved legal context provided with each question to "
-        "ground your answers in specific laws and provisions."
-    )
+    system_instruction = build_chat_instruction(clauses)
 
     initial_state: ChatSessionState = {
         "model_name": pipe.model_name or _GENERATIVE_MODEL_NAME,
@@ -674,31 +708,20 @@ async def analyze_from_text(request: AnalyzeFromTextRequest) -> StreamingRespons
         }
         yield f"data: {json.dumps(init_data)}\n\n"
 
-        contract_summary = await pipe.generate_contract_summary(contract_text)
-        yield f"data: {json.dumps({'type': 'summary', 'text': contract_summary})}\n\n"
-
-        # 2. Analyse clauses concurrently; events arrive in completion order.
-        analyses_by_index: dict[int, dict] = {}
-        async for i, analysis_dict in pipe.analyze_clauses_concurrently(clauses, contract_summary):
-            analyses_by_index[i] = analysis_dict
-            clause_data = {
-                "type": "clause",
-                "index": i,
-                "clause": clauses[i],
-                "analysis": analysis_dict,
-            }
-            yield f"data: {json.dumps(clause_data)}\n\n"
-        previous_analyses = [analyses_by_index[i] for i in sorted(analyses_by_index)]
-
+        # Triage + summary, quick-check clauses, batched full reviews, executive summary.
         try:
-            exec_summary_dict = await pipe.generate_executive_summary(
-                contract_summary=contract_summary,
-                clause_analyses=previous_analyses,
-                all_clauses=clauses,
-            )
-            yield f"data: {json.dumps({'type': 'executive_summary', 'summary': exec_summary_dict})}\n\n"
+            results: dict[int, dict] = {}
+            contract_summary = ""
+            async for event in pipe.analyze_contract(clauses, contract_text):
+                if event["type"] == "clause":
+                    results[event["index"]] = event["analysis"]
+                elif event["type"] == "summary":
+                    contract_summary = event["text"]
+                yield f"data: {json.dumps(event)}\n\n"
+            await _attach_results_to_chat(session_id, clauses, results, contract_summary)
         except Exception:
-            logger.exception("Failed to generate executive summary")
+            logger.exception("Contract analysis failed")
+            yield f"data: {json.dumps({'type': 'error', 'text': 'Analysis failed. Please retry.'})}\n\n"
 
         yield f"data: {json.dumps({'type': 'done'})}\n\n"
 
