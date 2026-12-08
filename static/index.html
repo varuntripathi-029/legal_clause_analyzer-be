@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Legal Clause Analyzer (local)</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --text: #1d2330; --muted: #5d6676; --line: #e2e5ea;
+    --accent: #3b5bdb; --high: #c92a2a; --med: #e67700; --low: #2b8a3e; --none: #868e96;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 9px 16px; font-size: 14px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  textarea { width: 100%; min-height: 220px; font: 13px/1.45 ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-radius: 8px; padding: 10px; resize: vertical; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .status { font-size: 14px; color: var(--muted); }
+  .bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; flex: 1; min-width: 160px; }
+  .bar > div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  .pill { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; color: #fff; }
+  .High { background: var(--high); } .Medium { background: var(--med); } .Low { background: var(--low); } .None { background: var(--none); }
+  .tag { display: inline-block; font-size: 12px; padding: 2px 8px; border-radius: 6px; background: #eef1f6; color: var(--muted); margin-right: 6px; }
+  .tag.violation { background: #ffe3e3; color: var(--high); font-weight: 600; }
+  .clause h3 { font-size: 15px; margin: 0; }
+  .clause .head { display: flex; gap: 10px; align-items: center; justify-content: space-between; cursor: pointer; }
+  .clause .body { margin-top: 12px; display: none; }
+  .clause.open .body { display: block; }
+  .clause blockquote { margin: 0 0 12px; padding: 8px 12px; background: #f8f9fb; border-left: 3px solid var(--line); color: var(--muted); font-size: 13px; white-space: pre-wrap; }
+  .clause ul { margin: 4px 0 10px; padding-left: 20px; }
+  .label { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-top: 10px; }
+  .warn { color: var(--med); }
+  .err { color: var(--high); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 10px 0; }
+  .stat { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .stat b { display: block; font-size: 20px; }
+  .hidden { display: none; }
+  button.ghost { background: #eef1f6; color: var(--accent); padding: 6px 12px; font-size: 13px; }
+  #chatCard { position: sticky; bottom: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.08); }
+  #chatLog { max-height: 320px; overflow-y: auto; margin: 8px 0 10px; }
+  .msg { padding: 8px 12px; border-radius: 8px; margin-bottom: 8px; white-space: pre-wrap; font-size: 14px; }
+  .msg.user { background: #edf2ff; margin-left: 15%; }
+  .msg.bot { background: #f8f9fb; border: 1px solid var(--line); margin-right: 15%; white-space: normal; }
+  .msg.bot p { margin: 0 0 8px; } .msg.bot ul { margin: 0 0 8px; padding-left: 20px; }
+  .msg.bot table { border-collapse: collapse; margin: 0 0 8px; font-size: 13px; }
+  .msg.bot td, .msg.bot th { border: 1px solid var(--line); padding: 4px 8px; vertical-align: top; text-align: left; }
+  #chatInput { flex: 1; min-width: 200px; border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Legal Clause Analyzer</h1>
+  <p class="sub">Local test page: upload a contract, check the extracted text, then analyse it clause by clause.</p>
+
+  <section class="card">
+    <div class="row">
+      <input type="file" id="file" accept=".pdf,.png,.jpg,.jpeg,.txt">
+      <button id="uploadBtn">Extract text</button>
+      <span class="status" id="uploadStatus"></span>
+    </div>
+  </section>
+
+  <section class="card hidden" id="textCard">
+    <div class="row" style="justify-content: space-between">
+      <div><b>Extracted text</b> <span class="muted" id="docMeta"></span></div>
+      <button id="analyzeBtn">Analyze contract</button>
+    </div>
+    <p class="muted">You can edit the text before analysing.</p>
+    <textarea id="text"></textarea>
+  </section>
+
+  <section class="card hidden" id="progressCard">
+    <div class="row">
+      <span class="status" id="progressText">Starting…</span>
+      <div class="bar"><div id="progressBar"></div></div>
+    </div>
+  </section>
+
+  <section class="card hidden" id="execCard"></section>
+  <section class="card hidden" id="summaryCard"></section>
+  <div id="clauses"></div>
+
+  <section class="card hidden" id="chatCard">
+    <div class="row" style="justify-content:space-between"><b>Ask about this contract</b><span class="muted" id="chatHint">Use "Ask about this clause" on any clause, or type a question.</span></div>
+    <div id="chatLog"></div>
+    <form class="row" id="chatForm">
+      <input id="chatInput" placeholder="e.g. Can I negotiate clause 9? Is the bond enforceable?" autocomplete="off">
+      <button id="chatSend">Send</button>
+    </form>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const list = (items) => items && items.length ? `<ul>${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>` : `<p class="muted">None</p>`;
+let sessionId = null;
+const BASIS = { illegal_or_void: "Illegal / void", unfair_or_negotiable: "Unfair / negotiate", standard: "Standard" };
+
+$("uploadBtn").onclick = async () => {
+  const file = $("file").files[0];
+  if (!file) return ($("uploadStatus").textContent = "Choose a file first.");
+  $("uploadBtn").disabled = true;
+  $("uploadStatus").textContent = "Extracting…";
+  try {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch("/api/upload", { method: "POST", body: form });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || data.message || res.statusText);
+    $("text").value = data.extracted_text;
+    const ocr = data.ocr_confidence != null ? ` · OCR confidence ${Math.round(data.ocr_confidence * 100)}%` : "";
+    $("docMeta").textContent = `(${data.document_type}, ${data.page_count ?? "?"} page(s)${ocr})`;
+    $("uploadStatus").innerHTML = data.warnings?.length ? `<span class="warn">${esc(data.warnings.join("; "))}</span>` : "Done.";
+    $("textCard").classList.remove("hidden");
+  } catch (e) {
+    $("uploadStatus").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  } finally {
+    $("uploadBtn").disabled = false;
+  }
+};
+
+$("analyzeBtn").onclick = async () => {
+  const text = $("text").value.trim();
+  if (!text) return;
+  $("analyzeBtn").disabled = true;
+  ["execCard", "summaryCard"].forEach((id) => { $(id).classList.add("hidden"); $(id).innerHTML = ""; });
+  $("clauses").innerHTML = "";
+  $("progressCard").classList.remove("hidden");
+  $("progressBar").style.width = "0";
+  $("progressText").textContent = "Summarising contract…";
+  const started = Date.now();
+  let total = 0, done = 0;
+
+  try {
+    const res = await fetch("/api/analyze/text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contract_text: text }),
+    });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done: finished } = await reader.read();
+      if (finished) break;
+      buffer += decoder.decode(value, { stream: true });
+      let cut;
+      while ((cut = buffer.indexOf("\n\n")) >= 0) {
+        const chunk = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
+        const line = chunk.split("\n").find((l) => l.startsWith("data: "));
+        if (!line) continue;
+        const ev = JSON.parse(line.slice(6));
+        if (ev.type === "init") { total = ev.total_clauses; sessionId = ev.session_id; $("chatLog").innerHTML = ""; $("chatCard").classList.remove("hidden"); $("progressText").textContent = `0 of ${total} clauses analysed`; }
+        else if (ev.type === "summary") renderSummary(ev.text);
+        else if (ev.type === "clause") {
+          done++; renderClause(ev);
+          $("progressBar").style.width = `${(done / total) * 100}%`;
+          $("progressText").textContent = `${done} of ${total} clauses analysed · ${Math.round((Date.now() - started) / 1000)}s`;
+          if (done === total) $("progressText").textContent += " · writing executive summary…";
+        }
+        else if (ev.type === "executive_summary") renderExec(ev.summary);
+        else if (ev.type === "done") $("progressText").textContent = `Finished: ${total} clauses in ${Math.round((Date.now() - started) / 1000)}s`;
+        else if (ev.type === "error") throw new Error(ev.text || "Analysis failed");
+      }
+    }
+  } catch (e) {
+    $("progressText").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  } finally {
+    $("analyzeBtn").disabled = false;
+  }
+};
+
+function renderSummary(text) {
+  $("summaryCard").innerHTML = `<b>Contract summary</b><p style="white-space:pre-wrap">${esc(text)}</p>`;
+  $("summaryCard").classList.remove("hidden");
+}
+
+function renderClause(ev) {
+  const a = ev.analysis;
+  const laws = a.applicable_laws || {};
+  const cited = [...(laws.constitutional_articles || []), ...(laws.statutory_provisions || []), ...(laws.labour_laws || []), ...(laws.judicial_precedents || [])];
+  const failed = a.analysis_failed;
+  const el = document.createElement("section");
+  el.className = "card clause";
+  el.dataset.index = ev.index;
+  el.innerHTML = `
+    <div class="head">
+      <h3>Clause ${ev.index + 1}: ${esc(a.clause_summary)}</h3>
+      <div style="white-space:nowrap">
+        ${failed ? `<span class="tag violation">Failed</span>` : `
+        ${a.potential_violation?.is_violation ? `<span class="tag violation">Violation</span>` : ""}
+        ${a.analysis_depth === "quick_check" ? `<span class="tag" title="Triaged as standard; no full legal analysis">Quick check</span>` : ""}
+        <span class="tag">${esc(BASIS[a.severity_basis] || a.severity_basis || "")}</span>
+        <span class="pill ${esc(a.risk_level)}">${esc(a.risk_level)}</span>`}
+      </div>
+    </div>
+    <div class="body">
+      <blockquote>${esc(ev.clause)}</blockquote>
+      <div class="label">Reasoning</div><p>${esc(a.legal_reasoning)}</p>
+      <div class="label">Verified authorities</div>${list(cited)}
+      ${a.unverified_citations?.length ? `<div class="label warn">Unverified citations (not in knowledge base)</div>${list(a.unverified_citations)}` : ""}
+      ${a.cross_clause_notes?.length ? `<div class="label">Cross-clause notes</div>${list(a.cross_clause_notes)}` : ""}
+      ${a.calibration_notes?.length ? `<div class="label">Calibration adjustments</div>${list(a.calibration_notes)}` : ""}
+      <p class="muted">Confidence ${a.confidence_score ?? "?"} · model certainty ${a.llm_certainty ?? "?"} · retrieval ${esc(a.retrieval_confidence?.level)}</p>
+      <button class="ghost ask">Ask about this clause</button>
+    </div>`;
+  el.querySelector(".head").onclick = () => el.classList.toggle("open");
+  el.querySelector(".ask").onclick = () => {
+    $("chatInput").value = `About clause ${ev.index + 1} (${a.clause_summary || ""}): `;
+    $("chatInput").focus();
+  };
+  const after = [...$("clauses").children].find((c) => Number(c.dataset.index) > ev.index);
+  $("clauses").insertBefore(el, after || null);
+}
+
+function renderExec(s) {
+  const m = s.most_serious_issue;
+  $("execCard").innerHTML = `
+    <div class="row" style="justify-content:space-between"><b>Executive summary</b><span class="pill ${esc(s.overall_risk_level)}">Overall: ${esc(s.overall_risk_level)}</span></div>
+    <div class="grid">
+      <div class="stat"><b>${s.overall_risk_score ?? "?"}</b><span class="muted">risk score</span></div>
+      <div class="stat"><b>${s.critical_violations ?? 0}</b><span class="muted">violations</span></div>
+      <div class="stat"><b>${s.moderate_concerns ?? 0}</b><span class="muted">concerns to negotiate</span></div>
+      ${s.failed_clauses?.length ? `<div class="stat"><b class="err">${s.failed_clauses.length}</b><span class="muted">clauses failed</span></div>` : ""}
+    </div>
+    ${m ? `<div class="label">Most serious issue · ${esc(m.clause)}</div><p>${esc(m.reason)}</p>` : ""}
+    <div class="label">Recommended actions</div>${list(s.recommended_actions)}
+    <div class="label">How clauses interact</div>${list(s.cross_clause_observations)}`;
+  $("execCard").classList.remove("hidden");
+  $("execCard").scrollIntoView({ behavior: "smooth" });
+}
+function md(src) {
+  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\*(.+?)\*/g, "<i>$1</i>").replace(/`(.+?)`/g, "<code>$1</code>");
+  const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+  const out = []; const lines = src.split("\n"); let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^\s*\|/.test(l)) {
+      const rows = []; while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
+      const body = rows.filter((r) => !/^\s*\|?\s*:?-{2,}/.test(r));
+      out.push(`<table>${body.map((r, k) => `<tr>${cells(r).map((c) => k === 0 ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</table>`);
+    } else if (/^\s*([-*•]|\d+\.)\s+/.test(l)) {
+      const items = []; while (i < lines.length && /^\s*([-*•]|\d+\.)\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*([-*•]|\d+\.)\s+/, ""));
+      out.push(`<ul>${items.map((t) => `<li>${inline(t)}</li>`).join("")}</ul>`);
+    } else if (/^#{1,6}\s/.test(l)) { out.push(`<p><b>${inline(l.replace(/^#+\s/, ""))}</b></p>`); i++; }
+    else if (l.trim()) { out.push(`<p>${inline(l)}</p>`); i++; }
+    else i++;
+  }
+  return out.join("");
+}
+
+function addMsg(cls, text) {
+  const d = document.createElement("div");
+  d.className = `msg ${cls}`; d.textContent = text;
+  $("chatLog").appendChild(d); $("chatLog").scrollTop = $("chatLog").scrollHeight;
+  return d;
+}
+
+$("chatForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const message = $("chatInput").value.trim();
+  if (!message || !sessionId) return;
+  $("chatInput").value = ""; $("chatSend").disabled = true;
+  addMsg("user", message);
+  const bot = addMsg("bot", "…");
+  let answer = "";
+  try {
+    const res = await fetch("/api/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: sessionId, message }),
+    });
+    if (!res.ok) throw new Error((await res.json()).detail || res.statusText);
+    const reader = res.body.getReader(); const decoder = new TextDecoder(); let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let cut;
+      while ((cut = buffer.indexOf("\n\n")) >= 0) {
+        const line = buffer.slice(0, cut).split("\n").find((l) => l.startsWith("data: ")); buffer = buffer.slice(cut + 2);
+        if (!line) continue;
+        const ev = JSON.parse(line.slice(6));
+        if (ev.type === "chunk") { answer += ev.text; bot.innerHTML = md(answer); $("chatLog").scrollTop = $("chatLog").scrollHeight; }
+        else if (ev.type === "error") throw new Error(ev.text);
+      }
+    }
+    if (!answer) bot.textContent = "(no answer)";
+  } catch (err) {
+    bot.innerHTML = `<span class="err">${esc(err.message)}</span>`;
+  } finally {
+    $("chatSend").disabled = false; $("chatInput").focus();
+  }
+};
+</script>
+</body>
+</html>
