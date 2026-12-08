@@ -11,6 +11,13 @@ from fastembed import TextEmbedding
 from app.citations import CitationGrounder, citation_label
 from app.llm_client import RateLimitedLLM
 from app.severity import SEVERITY_RUBRIC, calibrate_clause, summary_counts
+from app.triage import (
+    REVIEW,
+    TRIAGE_SYSTEM_PROMPT,
+    build_triage_prompt,
+    parse_triage,
+    quick_check_analysis,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +38,7 @@ _CLAUSE_PREVIEW_CHARS = 80  # per clause in the "all clauses" list
 # Fields the server fills or overrides; the model is not asked for them.
 _CLAUSE_SERVER_FIELDS = {
     "unverified_citations", "calibration_notes", "analysis_failed",
-    "retrieval_confidence", "confidence_score",
+    "retrieval_confidence", "confidence_score", "analysis_depth",
 }
 _CLAUSE_FIELD_HINTS = {
     "severity_basis": "illegal_or_void|unfair_or_negotiable|standard",
@@ -81,6 +88,10 @@ class LegalRAGPipeline:
         cache_size: int = 256,
         concurrency: int = 5,
         model_name: str = "",
+        reasoning_effort: str = "",
+        triage_model: str = "",
+        triage_tokens_per_minute: int = 8000,
+        batch_size: int = 4,
     ):
         """Initializes the RAG Pipeline with fastembed (local CPU) and Groq (LPU)."""
         logger.info("Initializing Legal RAG Pipeline (fastembed + Groq)...")
@@ -93,6 +104,20 @@ class LegalRAGPipeline:
             cache_size=cache_size,
         )
         self.concurrency = max(1, concurrency)
+        self.reasoning_effort = reasoning_effort.strip().lower()
+        self.batch_size = max(1, batch_size)
+        # Triage runs on a small model with its own quota, so it does not use the main model's budget.
+        self.triage_model = triage_model.strip()
+        self.triage_llm = (
+            RateLimitedLLM(
+                api_key=groq_api_key,
+                tokens_per_minute=triage_tokens_per_minute,
+                max_retries=max_retries,
+                cache_size=cache_size,
+            )
+            if self.triage_model
+            else None
+        )
         self.model_name = model_name or _GENERATIVE_MODEL_NAME
 
         # Local CPU embedding model — no network calls needed
@@ -354,48 +379,10 @@ class LegalRAGPipeline:
     # ------------------------------------------------------------------
     # Context-Aware Clause Analysis (Items 1, 2, 4, 5, 6, 9)
     # ------------------------------------------------------------------
-    async def analyze_clause(
-        self,
-        clause_text: str,
-        clause_index: int,
-        total_clauses: int,
-        contract_summary: str,
-        previous_analyses: list[dict],
-        all_clauses: list[str],
-    ) -> dict:
-        """Analyze a clause with full contract context, cross-clause awareness,
-        categorized law output, calibrated confidence, and retrieval explanations.
-        """
-        from app.schemas import ClauseAnalysis, compact_json_template
-
-        # 1. Retrieve specific legal context (local embedding + FAISS, ~15ms)
-        context_docs, best_l2_distance = await self.smart_retrieve(clause_text, top_k=_CLAUSE_TOP_K)
-        context_text = self.format_sources(context_docs)
-
-        # 2. Compute qualitative retrieval confidence (Item 2)
-        retrieval_conf = self._compute_retrieval_confidence(best_l2_distance, context_docs)
-
-        # 3. Build previous-clause context for cross-clause reasoning (Item 1)
-        prev_context = ""
-        if previous_analyses:
-            prev_summaries = []
-            for i, prev in enumerate(previous_analyses):
-                prev_summaries.append(
-                    f"Clause {i + 1}: {prev.get('clause_summary', 'N/A')} "
-                    f"[Risk: {prev.get('risk_level', 'N/A')}]"
-                )
-            prev_context = "\n".join(prev_summaries)
-
-        # 4. Build all-clauses reference list
-        clauses_list = "\n".join(
-            f"Clause {i + 1}: {c[:_CLAUSE_PREVIEW_CHARS]}{'...' if len(c) > _CLAUSE_PREVIEW_CHARS else ''}"
-            for i, c in enumerate(all_clauses)
-        )
-
-        # 5. Build the comprehensive system prompt
-        json_schema = compact_json_template(ClauseAnalysis, _CLAUSE_SERVER_FIELDS, _CLAUSE_FIELD_HINTS)
-
-        system_instruction = (
+    @staticmethod
+    def _clause_instructions(json_template: str, batch: bool) -> str:
+        """System prompt for clause analysis, shared by single and batched calls."""
+        rules = (
             "You are an expert Indian Corporate and Constitutional Lawyer.\n\n"
             "Analyze the provided employment contract clause for violations of the "
             "Constitution of India (Fundamental Rights), the Indian Contract Act, 1872, "
@@ -435,8 +422,74 @@ class LegalRAGPipeline:
             "or forms part of a broader restrictive pattern, note that.\n"
             "- Example: 'This clause alone may appear valid, however when combined with "
             "Clause 3 it effectively restrains employment.'\n\n"
-            f"Return ONLY a JSON object with exactly these keys and value types:\n{json_schema}"
         )
+        if batch:
+            return (
+                rules
+                + "BATCH MODE:\n"
+                "- Analyse EACH clause under CLAUSES TO ANALYZE independently, using the sources listed for it.\n"
+                "- Sources are shared across the batch and numbered [S#]; cite them by their label.\n"
+                "- Keep legal_reasoning to at most 4 sentences per clause.\n\n"
+                "Return ONLY JSON of the form {\"analyses\": [ ... ]} with one object per clause, each with "
+                f"\"clause_number\" (integer) plus exactly these keys and value types:\n{json_template}"
+            )
+        return rules + f"Return ONLY a JSON object with exactly these keys and value types:\n{json_template}"
+
+    def _finalize_clause_result(self, result: dict, best_l2_distance: float, context_docs: list[dict]) -> dict:
+        """Ground citations, calibrate severity and compute the hybrid confidence."""
+        result["retrieval_confidence"] = self._compute_retrieval_confidence(best_l2_distance, context_docs)
+        result = self.grounder.ground_clause_analysis(result)
+        result = calibrate_clause(result)
+        retrieval_score = max(0.0, min(1.0, 1.0 - (best_l2_distance / 2.0)))
+        try:
+            llm_cert_val = int(float(result.get("llm_certainty", 50)))
+        except (TypeError, ValueError):
+            llm_cert_val = 50
+        llm_cert_float = max(0.0, min(1.0, llm_cert_val / 100.0))
+        result["llm_certainty"] = llm_cert_val
+        result["confidence_score"] = int(((retrieval_score * 0.4) + (llm_cert_float * 0.6)) * 100)
+        result.setdefault("analysis_depth", "full")
+        return result
+
+    async def analyze_clause(
+        self,
+        clause_text: str,
+        clause_index: int,
+        total_clauses: int,
+        contract_summary: str,
+        previous_analyses: list[dict],
+        all_clauses: list[str],
+    ) -> dict:
+        """Analyze a clause with full contract context, cross-clause awareness,
+        categorized law output, calibrated confidence, and retrieval explanations.
+        """
+        from app.schemas import ClauseAnalysis, compact_json_template
+
+        # 1. Retrieve specific legal context (local embedding + FAISS, ~15ms)
+        context_docs, best_l2_distance = await self.smart_retrieve(clause_text, top_k=_CLAUSE_TOP_K)
+        context_text = self.format_sources(context_docs)
+
+        # 3. Build previous-clause context for cross-clause reasoning (Item 1)
+        prev_context = ""
+        if previous_analyses:
+            prev_summaries = []
+            for i, prev in enumerate(previous_analyses):
+                prev_summaries.append(
+                    f"Clause {i + 1}: {prev.get('clause_summary', 'N/A')} "
+                    f"[Risk: {prev.get('risk_level', 'N/A')}]"
+                )
+            prev_context = "\n".join(prev_summaries)
+
+        # 4. Build all-clauses reference list
+        clauses_list = "\n".join(
+            f"Clause {i + 1}: {c[:_CLAUSE_PREVIEW_CHARS]}{'...' if len(c) > _CLAUSE_PREVIEW_CHARS else ''}"
+            for i, c in enumerate(all_clauses)
+        )
+
+        # 5. Build the comprehensive system prompt
+        json_schema = compact_json_template(ClauseAnalysis, _CLAUSE_SERVER_FIELDS, _CLAUSE_FIELD_HINTS)
+
+        system_instruction = self._clause_instructions(json_schema, batch=False)
 
         # 6. Build the user prompt with full context
         prompt_parts = [
@@ -462,28 +515,11 @@ class LegalRAGPipeline:
                 ],
                 response_format={"type": "json_object"},
                 temperature=0.1,
+                **self._reasoning_kwargs(self.model_name),
             )
 
             result = json.loads(content)
-
-            # Override retrieval_confidence with our computed value (Item 2)
-            result["retrieval_confidence"] = retrieval_conf
-
-            # Verify every citation against the knowledge base.
-            result = self.grounder.ground_clause_analysis(result)
-            # Keep severity_basis, is_violation and risk_level consistent.
-            result = calibrate_clause(result)
-
-            # Hybrid Confidence Formulation (Item 6)
-            retrieval_score = max(0.0, min(1.0, 1.0 - (best_l2_distance / 2.0)))
-            llm_cert_val = result.get("llm_certainty", 50)
-            llm_cert_float = max(0.0, min(1.0, float(llm_cert_val) / 100.0))
-            hybrid_float = (retrieval_score * 0.4) + (llm_cert_float * 0.6)
-
-            result["llm_certainty"] = int(llm_cert_val)
-            result["confidence_score"] = int(hybrid_float * 100)
-
-            return result
+            return self._finalize_clause_result(result, best_l2_distance, context_docs)
 
         except Exception as e:
             logger.error(f"Error during Groq analysis: {e}")
@@ -513,6 +549,170 @@ class LegalRAGPipeline:
             "severity_basis": "unfair_or_negotiable",
             "calibration_notes": [],
         }
+
+    def _reasoning_kwargs(self, model: str, effort: str | None = None) -> dict:
+        """reasoning_effort for models that support it (gpt-oss); reasoning is most of their output."""
+        effort = self.reasoning_effort if effort is None else effort
+        if effort in ("low", "medium", "high") and model.startswith("openai/gpt-oss"):
+            return {"reasoning_effort": effort}
+        return {}
+
+    async def triage_contract(self, contract_text: str, clauses: list[str]) -> tuple[str, dict[int, dict]]:
+        """Summarise the contract and label each clause 'standard' or 'review' in one small-model call.
+
+        Falls back to a main-model summary with every clause marked for review when
+        triage is disabled or fails.
+        """
+        if self.triage_llm is not None:
+            try:
+                content = await self.triage_llm.complete(
+                    completion_estimate=1200,
+                    model=self.triage_model,
+                    messages=[
+                        {"role": "system", "content": TRIAGE_SYSTEM_PROMPT},
+                        {"role": "user", "content": build_triage_prompt(contract_text, clauses)},
+                    ],
+                    response_format={"type": "json_object"},
+                    temperature=0.0,
+                    **self._reasoning_kwargs(self.triage_model, "low"),
+                )
+                summary, labels = parse_triage(content, clauses)
+                if summary:
+                    return summary, labels
+                logger.warning("Triage returned no summary; generating one separately.")
+                return await self.generate_contract_summary(contract_text), labels
+            except Exception as e:
+                logger.error("Clause triage failed; reviewing every clause: %s", e)
+        summary = await self.generate_contract_summary(contract_text)
+        return summary, {i: {"label": REVIEW} for i in range(len(clauses))}
+
+    async def analyze_clause_batch(
+        self,
+        indices: list[int],
+        clauses: list[str],
+        contract_summary: str,
+    ) -> dict[int, dict]:
+        """Analyse several clauses in one main-model call with a shared, de-duplicated source list.
+
+        Clauses the model leaves out (or a failed call) fall back to single-clause analysis.
+        """
+        from app.schemas import ClauseAnalysis, compact_json_template
+
+        sources: list[dict] = []
+        source_ids: dict[str, int] = {}
+        per_clause: dict[int, tuple[list[dict], float, list[int]]] = {}
+        for i in indices:
+            docs, best = await self.smart_retrieve(clauses[i], top_k=_CLAUSE_TOP_K)
+            numbers = []
+            for doc in docs:
+                key = doc.get("title") or doc.get("text", "")[:80]
+                if key not in source_ids:
+                    sources.append(doc)
+                    source_ids[key] = len(sources)
+                numbers.append(source_ids[key])
+            per_clause[i] = (docs, best, numbers)
+
+        clauses_list = "\n".join(
+            f"Clause {n + 1}: {c[:_CLAUSE_PREVIEW_CHARS]}{'...' if len(c) > _CLAUSE_PREVIEW_CHARS else ''}"
+            for n, c in enumerate(clauses)
+        )
+        to_analyze = "\n\n".join(
+            f"Clause {i + 1} (relevant sources: {', '.join(f'S{n}' for n in per_clause[i][2]) or 'none'}):\n{clauses[i]}"
+            for i in indices
+        )
+        prompt = (
+            f"CONTRACT SUMMARY:\n{contract_summary}\n\n"
+            f"ALL CLAUSES IN THIS CONTRACT:\n{clauses_list}\n\n"
+            f"RETRIEVED LEGAL CONTEXT:\n{self.format_sources(sources)}\n\n"
+            f"CLAUSES TO ANALYZE:\n{to_analyze}"
+        )
+        json_template = compact_json_template(ClauseAnalysis, _CLAUSE_SERVER_FIELDS, _CLAUSE_FIELD_HINTS)
+
+        results: dict[int, dict] = {}
+        try:
+            content = await self.llm.complete(
+                completion_estimate=900 * len(indices),
+                model=self.model_name,
+                messages=[
+                    {"role": "system", "content": self._clause_instructions(json_template, batch=True)},
+                    {"role": "user", "content": prompt},
+                ],
+                response_format={"type": "json_object"},
+                temperature=0.1,
+                **self._reasoning_kwargs(self.model_name),
+            )
+            for item in json.loads(content).get("analyses") or []:
+                try:
+                    i = int(item.pop("clause_number")) - 1
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if i in per_clause and i not in results:
+                    docs, best, _ = per_clause[i]
+                    results[i] = self._finalize_clause_result(item, best, docs)
+        except Exception as e:
+            logger.error("Batch analysis failed for clauses %s: %s", [i + 1 for i in indices], e)
+
+        missing = [i for i in indices if i not in results]
+        if missing:
+            logger.warning("Batch omitted clauses %s; analysing them individually.", [i + 1 for i in missing])
+            for i in missing:
+                results[i] = await self.analyze_clause(
+                    clause_text=clauses[i],
+                    clause_index=i,
+                    total_clauses=len(clauses),
+                    contract_summary=contract_summary,
+                    previous_analyses=[],
+                    all_clauses=clauses,
+                )
+        return results
+
+    async def analyze_contract(
+        self,
+        clauses: list[str],
+        contract_text: str,
+    ) -> AsyncGenerator[dict, None]:
+        """Full contract analysis as a stream of events.
+
+        Yields {"type": "summary"}, then one {"type": "clause"} per clause
+        (quick-check clauses first, then reviewed clauses as their batches
+        finish), then {"type": "executive_summary"}.
+        """
+        summary, labels = await self.triage_contract(contract_text, clauses)
+        yield {"type": "summary", "text": summary}
+
+        analyses: dict[int, dict] = {}
+        review = [i for i in range(len(clauses)) if labels.get(i, {}).get("label", REVIEW) == REVIEW]
+        for i in range(len(clauses)):
+            if i not in review:
+                analyses[i] = quick_check_analysis(labels[i])
+                yield {"type": "clause", "index": i, "clause": clauses[i], "analysis": analyses[i]}
+
+        batches = [review[k:k + self.batch_size] for k in range(0, len(review), self.batch_size)]
+        semaphore = asyncio.Semaphore(self.concurrency)
+
+        async def run(batch: list[int]) -> dict[int, dict]:
+            async with semaphore:
+                try:
+                    return await self.analyze_clause_batch(batch, clauses, summary)
+                except Exception:
+                    logger.exception("Batch %s failed", [i + 1 for i in batch])
+                    return {i: self._failed_clause_analysis() for i in batch}
+
+        tasks = [asyncio.create_task(run(b)) for b in batches]
+        try:
+            for finished in asyncio.as_completed(tasks):
+                for i, analysis in sorted((await finished).items()):
+                    analyses[i] = analysis
+                    yield {"type": "clause", "index": i, "clause": clauses[i], "analysis": analysis}
+        finally:
+            for task in tasks:
+                task.cancel()
+
+        ordered = [analyses[i] for i in sorted(analyses)]
+        executive = await self.generate_executive_summary(
+            contract_summary=summary, clause_analyses=ordered, all_clauses=clauses
+        )
+        yield {"type": "executive_summary", "summary": executive}
 
     async def analyze_clauses_concurrently(
         self,
@@ -634,6 +834,7 @@ class LegalRAGPipeline:
                 ],
                 response_format={"type": "json_object"},
                 temperature=0.2,
+                **self._reasoning_kwargs(self.model_name),
             )
 
             summary = json.loads(content)
