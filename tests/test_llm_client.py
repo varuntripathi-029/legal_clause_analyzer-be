@@ -63,16 +63,16 @@ def test_parse_retry_after():
     assert parse_retry_after("x", {"retry-after": "7"}) == 7.0
 
 
-def test_budget_waits_for_window_to_free_up():
+def test_budget_waits_for_refill():
     clock = FakeClock()
     budget = TokenBudget(8000, clock=clock, sleep=clock.sleep)
 
     async def run():
         await budget.acquire(5000)
-        await budget.acquire(5000)  # must wait for the first to leave the 60s window
+        await budget.acquire(5000)  # 3000 left; 2000 more refill at ~133/s
 
     asyncio.run(run())
-    assert clock.now >= 60
+    assert 14 <= clock.now < 20
 
 
 def test_budget_allows_oversized_request_when_empty():
@@ -174,9 +174,10 @@ def test_concurrent_clause_analysis_yields_all_and_contains_failures():
 def test_rejected_request_is_refunded_from_budget():
     clock = FakeClock()
     llm, _ = _llm([_rate_limit("tokens per minute. Please try again in 1s."), _response("ok")], clock)
+    estimate = llm.estimate(MESSAGES, 1500)
     asyncio.run(llm.complete(model="m", messages=MESSAGES))
-    # Only the successful call stays in the window.
-    assert len(llm.budget._events) == 1
+    # The rejected attempt was refunded; only the successful reservation remains.
+    assert llm.budget.available == pytest.approx(8000 - estimate)
 
 
 def test_budget_settles_to_actual_usage():
@@ -185,7 +186,7 @@ def test_budget_settles_to_actual_usage():
     response.usage.total_tokens = 321
     llm, _ = _llm([response], clock)
     asyncio.run(llm.complete(model="m", messages=MESSAGES))
-    assert llm.budget._used(clock.now) == 321
+    assert llm.budget.available == pytest.approx(8000 - 321)
 
 
 def test_daily_limit_latches_and_skips_further_calls():
@@ -202,3 +203,40 @@ def test_daily_limit_latches_and_skips_further_calls():
     asyncio.run(run())
     assert completions.calls == 1
     assert clock.now < 1
+
+
+def test_estimates_learn_from_actual_usage():
+    clock = FakeClock()
+    responses = [_response(str(i), prompt=50, completion=200) for i in range(5)]
+    llm, _ = _llm(responses, clock)
+    before = llm.estimate(MESSAGES, 1500)
+
+    async def run():
+        for i in range(5):
+            await llm.complete(model="m", messages=MESSAGES, use_cache=False)
+
+    asyncio.run(run())
+    after = llm.estimate(MESSAGES, 1500)
+    assert after < before / 2  # ~250 real tokens vs a 1,600+ initial guess
+
+
+def test_budget_syncs_to_provider_headers():
+    clock = FakeClock()
+
+    class Raw:
+        headers = {"x-ratelimit-remaining-tokens": "1200", "x-ratelimit-reset-tokens": "51s"}
+
+        def parse(self):
+            return _response("ok")
+
+    class RawApi:
+        async def create(self, **kwargs):
+            return Raw()
+
+    completions = SimpleNamespace(with_raw_response=RawApi())
+    llm = RateLimitedLLM(api_key="t", client=SimpleNamespace(chat=SimpleNamespace(completions=completions)), sleep=clock.sleep)
+    llm.budget = TokenBudget(8000, clock=clock, sleep=clock.sleep)
+    llm._clock = clock
+    assert asyncio.run(llm.complete(model="m", messages=MESSAGES)) == "ok"
+    assert llm.budget.available == pytest.approx(1200)
+
